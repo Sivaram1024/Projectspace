@@ -7,7 +7,7 @@ export const StudentSchema = z.object({
   id: z.string().uuid(),
   name1: z.string().min(1, { message: "Name is required" }),
   cGPA: z.number(),
-  departmentKey: z.enum(['DepartmentKey0', 'DepartmentKey1', 'DepartmentKey2', 'DepartmentKey3', 'DepartmentKey4', 'DepartmentKey5']),
+  departmentKey: z.enum(['DepartmentKey0', 'DepartmentKey1', 'DepartmentKey2', 'DepartmentKey3', 'DepartmentKey4']),
   email: z.string().email().min(1, { message: "Email is required" }),
   profileImage: z.string().optional(),
   readinessScore: z.number().int().optional(),

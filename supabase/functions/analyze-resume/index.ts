@@ -13,6 +13,7 @@ interface AnalysisRequestBody {
   storage_path?: string;
   resume_text?: string;
   target_role: string;
+  student_id?: string;
 }
 
 serve(async (req: Request) => {
@@ -47,17 +48,17 @@ serve(async (req: Request) => {
     }
 
     const body: AnalysisRequestBody = await req.json();
-    const { resume_id, storage_path, resume_text: providedText, target_role } = body;
+    const { resume_id, storage_path, resume_text: providedText, target_role, student_id: providedStudentId } = body;
 
-    if (!target_role) {
+    if (!target_role || target_role.trim().length === 0) {
       return new Response(
-        JSON.stringify({ error: 'Target role is required' }),
+        JSON.stringify({ error: 'Target role is required for role-specific analysis' }),
         { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
 
     // 2. Resolve student_id securely from public.students
-    let studentId = user.id;
+    let studentId = providedStudentId || user.id;
     try {
       const { data: studentData } = await supabase
         .from('students')
@@ -68,11 +69,11 @@ serve(async (req: Request) => {
       if (studentData?.id) {
         studentId = studentData.id;
       }
-    } catch {
-      // Fallback to user.id if lookup encounters table mismatch
+    } catch (lookupErr: any) {
+      console.warn('[AnalyzeResume] Student lookup notice:', lookupErr?.message);
     }
 
-    // 3. Text Extraction (Server-side priority)
+    // 3. Text Extraction (Server-side priority if storage path is provided)
     let extractedText = providedText || '';
 
     if (storage_path && (!extractedText || extractedText.length < 50)) {
@@ -98,7 +99,7 @@ serve(async (req: Request) => {
           }
         }
       } catch (extractErr: any) {
-        console.warn('Server-side extraction fallback to provided text:', extractErr?.message);
+        console.warn('[AnalyzeResume] Server-side storage extraction notice:', extractErr?.message);
       }
     }
 
@@ -120,31 +121,40 @@ serve(async (req: Request) => {
       );
     }
 
-    const systemInstruction = `You are an expert technical recruiter, hiring manager, and AI resume reviewer.
-Analyze the provided candidate resume text specifically against the target role: "${target_role}".
+    const systemInstruction = `You are an expert technical recruiter, hiring manager, and AI resume reviewer evaluating a candidate's resume specifically for the target role: "${target_role}".
 
-Evaluate the resume across these 12 criteria:
-1. Technical skills match
-2. Soft skills
-3. Education relevance
-4. Projects quality and relevance
-5. Work/internship experience
-6. Certifications
-7. Relevant technologies used
-8. Role-specific skill coverage
-9. Missing skills for the target role
-10. Key strengths
-11. Key weaknesses
-12. Practical recommendations to bridge the gap
+CRITICAL INSTRUCTIONS:
+1. Do NOT assume Data Scientist or any default role. You are strictly evaluating for the target role: "${target_role}".
+2. Identify the 7 to 10 essential skills, frameworks, tools, and competencies required for a modern "${target_role}".
+3. Assign each required skill an integer weight (between 5 and 25) such that the sum of all skill weights equals exactly 100.
+4. STRICT SKILL MATCHING RULES:
+   - Evaluate each required skill strictly against the candidate resume text.
+   - Mark status as "matched" ONLY if the resume provides direct, credible evidence that the candidate possesses and has used that skill.
+   - Mark status as "partial" if the resume shows related/transferable knowledge but lacks direct evidence of the required skill.
+   - Mark status as "missing" if the resume contains no evidence for that skill.
+   - Do NOT mark a skill as "matched" simply because a related technology exists. Examples:
+     * Resume contains "React.js" -> do NOT mark "React Native" as matched.
+     * Resume contains "Java" -> do NOT mark "Kotlin" as matched.
+     * Resume contains "JavaScript" -> do NOT mark "TypeScript" as matched.
+     * Resume contains "SQL" -> do NOT mark "Apache Spark" as matched.
+     * Resume contains "HTML/CSS" -> do NOT mark "Tailwind CSS" as matched unless explicitly mentioned.
+5. Provide actionable, role-specific strengths, weaknesses, and recommendations for bridging the gap.
 
 Return ONLY valid JSON matching this exact structure without markdown backticks or commentary:
 {
-  "score": <number between 0 and 100 based on requirement match, experience, projects, education, and quality>,
-  "skills": ["<skill1>", "<skill2>", ...],
-  "missing_skills": ["<missing_skill1>", "<missing_skill2>", ...],
-  "strengths": ["<strength1>", "<strength2>", ...],
-  "weaknesses": ["<weakness1>", "<weakness2>", ...],
-  "recommendations": ["<rec1>", "<rec2>", ...],
+  "skills": [
+    {
+      "name": "<Skill Name>",
+      "category": "<Programming | Framework | Database | Cloud/DevOps | Tools | Soft Skills | Architecture | Analytics | Design>",
+      "weight": <number 5-25, total sum across all skills must be 100>,
+      "status": "<matched | missing | partial>",
+      "evidence": "<exact quote or context from resume if matched/partial, empty string if missing>"
+    }
+  ],
+  "strengths": ["<strength 1>", "<strength 2>", ...],
+  "weaknesses": ["<weakness 1>", "<weakness 2>", ...],
+  "missing_skills": ["<missing skill 1>", "<missing skill 2>", ...],
+  "recommendations": ["<actionable recommendation 1>", ...],
   "analysis": {
     "technical_skills_evaluation": "<string>",
     "experience_evaluation": "<string>",
@@ -153,7 +163,7 @@ Return ONLY valid JSON matching this exact structure without markdown backticks 
   }
 }`;
 
-    const promptText = `${systemInstruction}\n\nCandidate Resume Text:\n${extractedText.substring(0, 8000)}`;
+    const promptText = `${systemInstruction}\n\nTarget Role: ${target_role}\n\nCandidate Resume Text:\n${extractedText.substring(0, 9000)}`;
 
     const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${geminiApiKey}`;
 
@@ -163,7 +173,7 @@ Return ONLY valid JSON matching this exact structure without markdown backticks 
       body: JSON.stringify({
         contents: [{ parts: [{ text: promptText }] }],
         generationConfig: {
-          temperature: 0.2,
+          temperature: 0.1,
           responseMimeType: 'application/json',
         },
       }),
@@ -171,7 +181,7 @@ Return ONLY valid JSON matching this exact structure without markdown backticks 
 
     if (!geminiRes.ok) {
       const errText = await geminiRes.text();
-      console.error('Gemini API Error:', errText);
+      console.error('[AnalyzeResume] Gemini API Error:', errText);
       throw new Error(`LLM Analysis service returned status ${geminiRes.status}`);
     }
 
@@ -180,44 +190,94 @@ Return ONLY valid JSON matching this exact structure without markdown backticks 
 
     let parsedResult: any = {};
     try {
-      const cleanedJson = rawOutput.replace(/```json/g, '').replace(/```/g, '').trim();
+      const cleanedJson = rawOutput.replace(/```json/gi, '').replace(/```/gi, '').trim();
       parsedResult = JSON.parse(cleanedJson);
-    } catch {
+    } catch (parseErr: any) {
+      console.error('[AnalyzeResume] JSON parse failure:', parseErr?.message, 'Raw text:', rawOutput);
       parsedResult = {
-        score: 65,
-        skills: ['General Technical Skills'],
-        missing_skills: ['Role-Specific Advanced Tools'],
-        strengths: ['Resume submitted for evaluation'],
-        weaknesses: ['Needs further detail'],
-        recommendations: ['Add quantifiable achievements to resume'],
+        skills: [],
+        strengths: ['Resume text processed.'],
+        weaknesses: ['Could not parse structured skill breakdown.'],
+        missing_skills: [],
+        recommendations: ['Ensure resume contains clear section headers.'],
         analysis: {},
       };
     }
 
-    // Clamp score strictly between 0 and 100
-    const rawScore = Number(parsedResult.score);
-    const score = isNaN(rawScore) ? 0 : Math.max(0, Math.min(100, Math.round(rawScore)));
+    // 5. Authoritative Weighted Score Calculation (Do NOT trust raw LLM score)
+    const rawSkills: any[] = Array.isArray(parsedResult.skills) ? parsedResult.skills : [];
+    const skillsList = rawSkills.map((item: any) => {
+      if (typeof item === 'string') {
+        return {
+          name: item,
+          category: 'Technical',
+          weight: 10,
+          status: 'matched' as const,
+          evidence: '',
+        };
+      }
+      const statusRaw = String(item.status || 'missing').toLowerCase();
+      const status = statusRaw === 'matched' ? 'matched' : (statusRaw === 'partial' ? 'partial' : 'missing');
+      return {
+        name: String(item.name || '').trim(),
+        category: String(item.category || 'Technical'),
+        weight: Math.max(1, Math.round(Number(item.weight) || 10)),
+        status,
+        evidence: String(item.evidence || ''),
+      };
+    }).filter((s) => s.name.length > 0);
 
+    const totalWeight = skillsList.reduce((sum, s) => sum + s.weight, 0) || 100;
+    const matchedWeight = skillsList
+      .filter((s) => s.status === 'matched')
+      .reduce((sum, s) => sum + s.weight, 0);
+
+    let calculatedScore = totalWeight > 0 ? Math.round((matchedWeight / totalWeight) * 100) : 0;
+    calculatedScore = Math.max(0, Math.min(100, isNaN(calculatedScore) ? 0 : calculatedScore));
+
+    // Strict validation: If any required skill is missing or partial, score cannot be 100
+    const hasMissingOrPartial = skillsList.some((s) => s.status === 'missing' || s.status === 'partial');
+    if (hasMissingOrPartial && calculatedScore >= 100) {
+      calculatedScore = 99;
+    }
+    if (skillsList.length === 0) {
+      calculatedScore = 0;
+    }
+
+    // Build comprehensive missing skills list
+    const missingSkillNamesFromList = skillsList
+      .filter((s) => s.status === 'missing' || s.status === 'partial')
+      .map((s) => s.name);
+    const extraMissing = Array.isArray(parsedResult.missing_skills) ? parsedResult.missing_skills : [];
+    const missingSkills = Array.from(new Set([...missingSkillNamesFromList, ...extraMissing]));
+
+    const now = new Date().toISOString();
     const recordPayload = {
       resume_id: resume_id || null,
       auth_user_id: user.id,
       student_id: studentId,
       target_role,
-      score,
-      skills: parsedResult.skills || [],
-      missing_skills: parsedResult.missing_skills || [],
-      strengths: parsedResult.strengths || [],
-      weaknesses: parsedResult.weaknesses || [],
-      recommendations: parsedResult.recommendations || [],
-      analysis_data: parsedResult.analysis || parsedResult,
+      score: calculatedScore,
+      skills: skillsList.filter((s) => s.status === 'matched').map((s) => s.name),
+      missing_skills: missingSkills,
+      strengths: Array.isArray(parsedResult.strengths) ? parsedResult.strengths : [],
+      weaknesses: Array.isArray(parsedResult.weaknesses) ? parsedResult.weaknesses : [],
+      recommendations: Array.isArray(parsedResult.recommendations) ? parsedResult.recommendations : [],
+      analysis_data: {
+        weightedSkills: skillsList,
+        matchedWeight,
+        totalWeight,
+        evaluation: parsedResult.analysis || {},
+      },
       status: 'completed',
       error_message: null,
-      analyzed_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
+      analyzed_at: now,
+      created_at: now,
+      updated_at: now,
     };
 
-    // 5. Database Insert into public.resume_analyses
-    let dbRecord = recordPayload;
+    // 6. Database Insert into public.resume_analyses
+    let dbRecord: any = recordPayload;
     try {
       const { data: dbData, error: dbError } = await supabase
         .from('resume_analyses')
@@ -227,9 +287,11 @@ Return ONLY valid JSON matching this exact structure without markdown backticks 
 
       if (!dbError && dbData) {
         dbRecord = dbData;
+      } else if (dbError) {
+        console.warn('[AnalyzeResume] Database insert notice:', dbError.message);
       }
     } catch (insertErr: any) {
-      console.warn('Database insert into resume_analyses fallback:', insertErr?.message);
+      console.warn('[AnalyzeResume] Database insert error:', insertErr?.message);
     }
 
     return new Response(JSON.stringify(dbRecord), {
@@ -237,7 +299,7 @@ Return ONLY valid JSON matching this exact structure without markdown backticks 
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
   } catch (err: any) {
-    console.error('Analyze resume function error:', err?.message);
+    console.error('[AnalyzeResume] Fatal function error:', err?.message);
     return new Response(
       JSON.stringify({ error: err?.message || 'Failed to process resume analysis.' }),
       { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }

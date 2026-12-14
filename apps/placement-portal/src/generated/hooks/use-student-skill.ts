@@ -12,8 +12,9 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
  *   Filtering supports OData syntax, e.g., "status eq 'active'"
  */
 export function useStudentSkillList(options?: IOperationOptions) {
+  const activeUserId = StudentSkillService.getActiveAuthUserIdSync();
   return useQuery({
-    queryKey: ["studentSkill-list", options],
+    queryKey: ["studentSkill-list", activeUserId, options],
     queryFn: () => StudentSkillService.getAll(options),
   });
 }

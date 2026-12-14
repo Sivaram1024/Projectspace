@@ -15,7 +15,7 @@ export const useUser = () => {
           id: user.id,
           userPrincipalName: user.email || '',
           email: user.email || '',
-          displayName: user.user_metadata?.full_name || user.email?.split('@')[0] || 'Student',
+          displayName: user.user_metadata?.full_name || user.user_metadata?.name || user.email?.split('@')[0] || 'Student',
           isEmailVerified,
         }
       : undefined,

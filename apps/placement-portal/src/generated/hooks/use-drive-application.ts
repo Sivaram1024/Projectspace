@@ -12,8 +12,9 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
  *   Filtering supports OData syntax, e.g., "status eq 'active'"
  */
 export function useDriveApplicationList(options?: IOperationOptions) {
+  const activeUserId = DriveApplicationService.getActiveAuthUserIdSync();
   return useQuery({
-    queryKey: ["driveApplication-list", options],
+    queryKey: ["driveApplication-list", activeUserId, options],
     queryFn: () => DriveApplicationService.getAll(options),
   });
 }

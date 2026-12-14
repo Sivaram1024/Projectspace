@@ -24,9 +24,6 @@ interface ParsedError {
   suggestion: string;
 }
 
-const autoReloadAttempts = new Map<string, number>();
-const AUTO_RELOAD_ERROR_MESSAGES: string[] = [];
-
 // Parse error into user-friendly format
 function parseError(error: Error, errorInfo?: React.ErrorInfo): ParsedError {
   const message = error.message || 'Unknown error';
@@ -400,24 +397,6 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
       // eslint-disable-next-line no-console
       console.error('[error-boundary] caught error:', error, errorInfo);
     }
-
-    // Auto-reload for specific error messages
-    const shouldAutoReload = AUTO_RELOAD_ERROR_MESSAGES.some((message) =>
-      error.message.includes(message)
-    );
-
-    if (shouldAutoReload) {
-      const currentLocation = window.location.href;
-      const attempts = autoReloadAttempts.get(currentLocation) || 0;
-
-      if (attempts === 0) {
-        autoReloadAttempts.set(currentLocation, 1);
-        this.setState({ isAutoReloading: true });
-        setTimeout(() => {
-          window.location.reload();
-        }, 100);
-      }
-    }
   }
 
   private handleReset = () => {
@@ -439,7 +418,6 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
       errorInfo: undefined,
       isAutoReloading: false,
     });
-    window.location.reload();
   };
 
   render() {

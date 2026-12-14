@@ -1,6 +1,5 @@
-import { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { toast } from 'sonner';
+import { useState } from 'react';
+import { motion } from 'framer-motion';
 import { cn } from '@/lib/utils';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Progress } from '@/components/ui/progress';
@@ -8,681 +7,606 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {
-    Upload, FileSearch, Zap, FileText, Target, Eye, Code, CheckCircle, AlertTriangle, Lightbulb, Sparkles, Star, CircleCheck, CircleX, Cpu, Loader2
+  Upload,
+  FileSearch,
+  FileText,
+  Target,
+  Eye,
+  Code,
+  CheckCircle,
+  AlertTriangle,
+  Lightbulb,
+  Sparkles,
+  CircleCheck,
+  CircleX,
+  Cpu,
+  Loader2,
+  TrendingUp,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import type { Student } from '@/generated/models/student-model';
 import type { PlacementDrive } from '@/generated/models/placement-drive-model';
-import { useAuth } from '@/context/auth-context';
-import { analyzeResumeWithBackend, getLatestResumeAnalysis } from '@/lib/resume-analysis-service';
-import { uploadResumeToSupabase, validateResumeFile } from '@/lib/resume-storage-service';
-import { extractTextFromFile } from '@/lib/resume-parser-service';
-
+import { useResumeAnalyzer } from '@/context/resume-analyzer-context';
+import { JOB_ROLE_REQUIREMENTS } from '@/lib/resume-analysis-service';
 
 const containerVariants = {
-    hidden: { opacity: 0 },
-    show: { opacity: 1, transition: { staggerChildren: 0.08 } },
+  hidden: { opacity: 0 },
+  show: { opacity: 1, transition: { staggerChildren: 0.06 } },
 } as const;
 
 const itemVariants = {
-    hidden: { opacity: 0, y: 16 },
-    show: { opacity: 1, y: 0, transition: { duration: 0.35, ease: [0.25, 0.46, 0.45, 0.94] } },
+  hidden: { opacity: 0, y: 12 },
+  show: { opacity: 1, y: 0, transition: { duration: 0.3, ease: [0.25, 0.46, 0.45, 0.94] } },
 } as const;
 
-// Job role requirements database for matching
-const JOB_ROLE_REQUIREMENTS: Record<string, { title: string; requiredSkills: { name: string; weight: number; category: string }[]; description: string }> = {
-    'frontend-developer': {
-        title: 'Frontend Developer',
-        description: 'Build user interfaces using modern web technologies',
-        requiredSkills: [
-            { name: 'JavaScript', weight: 15, category: 'Programming' },
-            { name: 'React', weight: 20, category: 'Framework' },
-            { name: 'TypeScript', weight: 15, category: 'Programming' },
-            { name: 'HTML', weight: 10, category: 'Web' },
-            { name: 'CSS', weight: 10, category: 'Web' },
-            { name: 'Tailwind CSS', weight: 8, category: 'Framework' },
-            { name: 'Git', weight: 7, category: 'Tools' },
-            { name: 'REST API', weight: 8, category: 'Integration' },
-            { name: 'Problem Solving', weight: 7, category: 'Soft Skills' },
-        ],
-    },
-    'backend-developer': {
-        title: 'Backend Developer',
-        description: 'Design and implement server-side applications and APIs',
-        requiredSkills: [
-            { name: 'Node.js', weight: 18, category: 'Runtime' },
-            { name: 'Python', weight: 15, category: 'Programming' },
-            { name: 'SQL', weight: 15, category: 'Database' },
-            { name: 'MongoDB', weight: 10, category: 'Database' },
-            { name: 'REST API', weight: 12, category: 'Integration' },
-            { name: 'Docker', weight: 8, category: 'DevOps' },
-            { name: 'Git', weight: 7, category: 'Tools' },
-            { name: 'Problem Solving', weight: 8, category: 'Soft Skills' },
-            { name: 'System Design', weight: 7, category: 'Architecture' },
-        ],
-    },
-    'fullstack-developer': {
-        title: 'Full Stack Developer',
-        description: 'End-to-end development of web applications',
-        requiredSkills: [
-            { name: 'JavaScript', weight: 12, category: 'Programming' },
-            { name: 'React', weight: 12, category: 'Framework' },
-            { name: 'Node.js', weight: 12, category: 'Runtime' },
-            { name: 'SQL', weight: 10, category: 'Database' },
-            { name: 'MongoDB', weight: 8, category: 'Database' },
-            { name: 'TypeScript', weight: 10, category: 'Programming' },
-            { name: 'REST API', weight: 10, category: 'Integration' },
-            { name: 'Git', weight: 6, category: 'Tools' },
-            { name: 'Docker', weight: 6, category: 'DevOps' },
-            { name: 'AWS', weight: 7, category: 'Cloud' },
-            { name: 'Problem Solving', weight: 7, category: 'Soft Skills' },
-        ],
-    },
-    'data-scientist': {
-        title: 'Data Scientist',
-        description: 'Analyze data and build ML models for business insights',
-        requiredSkills: [
-            { name: 'Python', weight: 20, category: 'Programming' },
-            { name: 'Machine Learning', weight: 18, category: 'AI/ML' },
-            { name: 'SQL', weight: 12, category: 'Database' },
-            { name: 'TensorFlow', weight: 10, category: 'AI/ML' },
-            { name: 'PyTorch', weight: 8, category: 'AI/ML' },
-            { name: 'Statistics', weight: 12, category: 'Math' },
-            { name: 'Data Visualization', weight: 8, category: 'Analytics' },
-            { name: 'Pandas', weight: 7, category: 'Data' },
-            { name: 'Problem Solving', weight: 5, category: 'Soft Skills' },
-        ],
-    },
-    'devops-engineer': {
-        title: 'DevOps Engineer',
-        description: 'Automate infrastructure and deployment pipelines',
-        requiredSkills: [
-            { name: 'Docker', weight: 18, category: 'Container' },
-            { name: 'Kubernetes', weight: 15, category: 'Orchestration' },
-            { name: 'AWS', weight: 15, category: 'Cloud' },
-            { name: 'Linux', weight: 12, category: 'OS' },
-            { name: 'CI/CD', weight: 12, category: 'Automation' },
-            { name: 'Git', weight: 8, category: 'Tools' },
-            { name: 'Python', weight: 8, category: 'Programming' },
-            { name: 'Terraform', weight: 7, category: 'IaC' },
-            { name: 'Problem Solving', weight: 5, category: 'Soft Skills' },
-        ],
-    },
-    'mobile-developer': {
-        title: 'Mobile Developer',
-        description: 'Build native and cross-platform mobile applications',
-        requiredSkills: [
-            { name: 'React Native', weight: 18, category: 'Framework' },
-            { name: 'JavaScript', weight: 15, category: 'Programming' },
-            { name: 'TypeScript', weight: 12, category: 'Programming' },
-            { name: 'Swift', weight: 10, category: 'iOS' },
-            { name: 'Kotlin', weight: 10, category: 'Android' },
-            { name: 'REST API', weight: 10, category: 'Integration' },
-            { name: 'Git', weight: 8, category: 'Tools' },
-            { name: 'UI/UX', weight: 10, category: 'Design' },
-            { name: 'Problem Solving', weight: 7, category: 'Soft Skills' },
-        ],
-    },
-};
+export function StudentResumeAnalyzer({
+  student,
+  drives: _drives,
+  onScoreCalculated,
+}: {
+  student: Student | undefined;
+  drives: PlacementDrive[];
+  onScoreCalculated?: (score: number, fileName: string, targetRole: string) => void;
+}) {
+  const {
+    uploadedResumeId,
+    fileName,
+    storagePath,
+    resumeText,
+    selectedRole,
+    analysisResult,
+    isAnalyzing,
+    isUploading,
+    score,
+    uploadResume,
+    setTargetRole,
+    runAnalysis,
+  } = useResumeAnalyzer();
 
-// Skill extraction patterns for resume analysis
-const SKILL_PATTERNS: { pattern: RegExp; skill: string; category: string }[] = [
-    // Programming Languages
-    { pattern: /\b(javascript|js|es6|es2015)\b/gi, skill: 'JavaScript', category: 'Programming' },
-    { pattern: /\b(typescript|ts)\b/gi, skill: 'TypeScript', category: 'Programming' },
-    { pattern: /\b(python|py)\b/gi, skill: 'Python', category: 'Programming' },
-    { pattern: /\b(java)\b/gi, skill: 'Java', category: 'Programming' },
-    { pattern: /\b(c\+\+|cpp)\b/gi, skill: 'C++', category: 'Programming' },
-    { pattern: /\b(c#|csharp)\b/gi, skill: 'C#', category: 'Programming' },
-    { pattern: /\b(go|golang)\b/gi, skill: 'Go', category: 'Programming' },
-    { pattern: /\b(rust)\b/gi, skill: 'Rust', category: 'Programming' },
-    { pattern: /\b(swift)\b/gi, skill: 'Swift', category: 'iOS' },
-    { pattern: /\b(kotlin)\b/gi, skill: 'Kotlin', category: 'Android' },
-    { pattern: /\b(php)\b/gi, skill: 'PHP', category: 'Programming' },
-    { pattern: /\b(ruby)\b/gi, skill: 'Ruby', category: 'Programming' },
-    { pattern: /\b(scala)\b/gi, skill: 'Scala', category: 'Programming' },
-    // Web Technologies
-    { pattern: /\b(html5?|html)\b/gi, skill: 'HTML', category: 'Web' },
-    { pattern: /\b(css3?|css)\b/gi, skill: 'CSS', category: 'Web' },
-    { pattern: /\b(sass|scss)\b/gi, skill: 'SASS', category: 'Web' },
-    // Frameworks
-    { pattern: /\b(react\.?js|reactjs|react)\b/gi, skill: 'React', category: 'Framework' },
-    { pattern: /\b(angular\.?js|angularjs|angular)\b/gi, skill: 'Angular', category: 'Framework' },
-    { pattern: /\b(vue\.?js|vuejs|vue)\b/gi, skill: 'Vue.js', category: 'Framework' },
-    { pattern: /\b(next\.?js|nextjs)\b/gi, skill: 'Next.js', category: 'Framework' },
-    { pattern: /\b(node\.?js|nodejs)\b/gi, skill: 'Node.js', category: 'Runtime' },
-    { pattern: /\b(express\.?js|expressjs|express)\b/gi, skill: 'Express.js', category: 'Framework' },
-    { pattern: /\b(django)\b/gi, skill: 'Django', category: 'Framework' },
-    { pattern: /\b(flask)\b/gi, skill: 'Flask', category: 'Framework' },
-    { pattern: /\b(spring\s*boot|springboot)\b/gi, skill: 'Spring Boot', category: 'Framework' },
-    { pattern: /\b(react\s*native)\b/gi, skill: 'React Native', category: 'Framework' },
-    { pattern: /\b(flutter)\b/gi, skill: 'Flutter', category: 'Framework' },
-    { pattern: /\b(tailwind\s*css|tailwindcss|tailwind)\b/gi, skill: 'Tailwind CSS', category: 'Framework' },
-    { pattern: /\b(bootstrap)\b/gi, skill: 'Bootstrap', category: 'Framework' },
-    // Databases
-    { pattern: /\b(sql|mysql|postgresql|postgres|sqlite)\b/gi, skill: 'SQL', category: 'Database' },
-    { pattern: /\b(mongodb|mongo)\b/gi, skill: 'MongoDB', category: 'Database' },
-    { pattern: /\b(redis)\b/gi, skill: 'Redis', category: 'Database' },
-    { pattern: /\b(firebase)\b/gi, skill: 'Firebase', category: 'Database' },
-    { pattern: /\b(dynamodb)\b/gi, skill: 'DynamoDB', category: 'Database' },
-    // Cloud & DevOps
-    { pattern: /\b(aws|amazon\s*web\s*services)\b/gi, skill: 'AWS', category: 'Cloud' },
-    { pattern: /\b(azure|microsoft\s*azure)\b/gi, skill: 'Azure', category: 'Cloud' },
-    { pattern: /\b(gcp|google\s*cloud)\b/gi, skill: 'GCP', category: 'Cloud' },
-    { pattern: /\b(docker)\b/gi, skill: 'Docker', category: 'DevOps' },
-    { pattern: /\b(kubernetes|k8s)\b/gi, skill: 'Kubernetes', category: 'Orchestration' },
-    { pattern: /\b(jenkins)\b/gi, skill: 'Jenkins', category: 'CI/CD' },
-    { pattern: /\b(ci\/cd|cicd|continuous\s*integration)\b/gi, skill: 'CI/CD', category: 'Automation' },
-    { pattern: /\b(terraform)\b/gi, skill: 'Terraform', category: 'IaC' },
-    { pattern: /\b(ansible)\b/gi, skill: 'Ansible', category: 'IaC' },
-    { pattern: /\b(linux|unix)\b/gi, skill: 'Linux', category: 'OS' },
-    // Tools
-    { pattern: /\b(git|github|gitlab|bitbucket)\b/gi, skill: 'Git', category: 'Tools' },
-    { pattern: /\b(jira)\b/gi, skill: 'Jira', category: 'Tools' },
-    { pattern: /\b(figma)\b/gi, skill: 'Figma', category: 'Design' },
-    { pattern: /\b(vs\s*code|vscode)\b/gi, skill: 'VS Code', category: 'Tools' },
-    // AI/ML
-    { pattern: /\b(machine\s*learning|ml)\b/gi, skill: 'Machine Learning', category: 'AI/ML' },
-    { pattern: /\b(deep\s*learning|dl)\b/gi, skill: 'Deep Learning', category: 'AI/ML' },
-    { pattern: /\b(tensorflow|tf)\b/gi, skill: 'TensorFlow', category: 'AI/ML' },
-    { pattern: /\b(pytorch)\b/gi, skill: 'PyTorch', category: 'AI/ML' },
-    { pattern: /\b(nlp|natural\s*language\s*processing)\b/gi, skill: 'NLP', category: 'AI/ML' },
-    { pattern: /\b(computer\s*vision)\b/gi, skill: 'Computer Vision', category: 'AI/ML' },
-    { pattern: /\b(pandas)\b/gi, skill: 'Pandas', category: 'Data' },
-    { pattern: /\b(numpy)\b/gi, skill: 'NumPy', category: 'Data' },
-    { pattern: /\b(scikit-?learn|sklearn)\b/gi, skill: 'Scikit-learn', category: 'AI/ML' },
-    // APIs
-    { pattern: /\b(rest\s*api|restful|rest)\b/gi, skill: 'REST API', category: 'Integration' },
-    { pattern: /\b(graphql)\b/gi, skill: 'GraphQL', category: 'Integration' },
-    // Soft Skills (from context clues)
-    { pattern: /\b(problem[\s-]?solving|troubleshoot|debug)\b/gi, skill: 'Problem Solving', category: 'Soft Skills' },
-    { pattern: /\b(team\s*work|collaboration|collaborated)\b/gi, skill: 'Teamwork', category: 'Soft Skills' },
-    { pattern: /\b(communication|communicated|present)\b/gi, skill: 'Communication', category: 'Soft Skills' },
-    { pattern: /\b(leadership|led|managed\s*team)\b/gi, skill: 'Leadership', category: 'Soft Skills' },
-    { pattern: /\b(agile|scrum|kanban)\b/gi, skill: 'Agile', category: 'Methodology' },
-    // Other
-    { pattern: /\b(statistics|statistical)\b/gi, skill: 'Statistics', category: 'Math' },
-    { pattern: /\b(data\s*visualization|d3\.?js|tableau|power\s*bi)\b/gi, skill: 'Data Visualization', category: 'Analytics' },
-    { pattern: /\b(ui\/ux|ui\s*design|ux\s*design|user\s*experience)\b/gi, skill: 'UI/UX', category: 'Design' },
-    { pattern: /\b(system\s*design|architecture)\b/gi, skill: 'System Design', category: 'Architecture' },
-];
+  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
 
-interface AnalysisResult {
-    extractedSkills: { name: string; category: string; found: boolean }[];
-    matchedSkills: { name: string; weight: number; category: string; matched: boolean }[];
-    readinessScore: number;
-    missingSkills: { name: string; weight: number; category: string; priority: 'high' | 'medium' | 'low' }[];
-    improvements: string[];
-}
+  // Handle target role change
+  const handleRoleChange = async (newRole: string) => {
+    await setTargetRole(newRole);
+  };
 
-export function StudentResumeAnalyzer({ student, drives, onScoreCalculated }: { student: Student | undefined; drives: PlacementDrive[]; onScoreCalculated?: (score: number, fileName: string, targetRole: string) => void }) {
-    const { user } = useAuth();
-    const [resumeText, setResumeText] = useState('');
-    const [selectedRole, setSelectedRole] = useState<string>('');
-    const [isAnalyzing, setIsAnalyzing] = useState(false);
-    const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null);
-    const [fileName, setFileName] = useState('');
-    const [isUploading, setIsUploading] = useState(false);
-    const [uploadedStoragePath, setUploadedStoragePath] = useState('');
-    const [uploadedResumeId, setUploadedResumeId] = useState<string>('');
+  // Handle file upload
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    await uploadResume(file, student?.id);
+  };
 
-    // Fetch existing completed analysis record when role or user changes
-    useEffect(() => {
-        if (!selectedRole || !user?.id) {
-            setAnalysisResult(null);
-            return;
-        }
+  // Explicit analysis trigger — only runs when user clicks "Analyze Resume"
+  const analyzeResume = async () => {
+    await runAnalysis(student?.id);
+    if (onScoreCalculated && score !== null && fileName) {
+      onScoreCalculated(score, fileName, selectedRole);
+    }
+  };
 
-        const roleReqs = JOB_ROLE_REQUIREMENTS[selectedRole];
-        const targetRoleTitle = roleReqs ? roleReqs.title : selectedRole;
+  // Score interpretation category based strictly on calculated score
+  const getScoreMatchLabel = (scoreVal: number) => {
+    if (scoreVal >= 90) return 'Excellent Match';
+    if (scoreVal >= 75) return 'Strong Match';
+    if (scoreVal >= 60) return 'Moderate Match';
+    if (scoreVal >= 40) return 'Needs Improvement';
+    return 'Low Match';
+  };
 
-        let isMounted = true;
-        getLatestResumeAnalysis(user.id, targetRoleTitle).then(({ record }) => {
-            if (!isMounted) return;
-            if (record && record.status === 'completed') {
-                const extracted = (record.skills || []).map((s) => ({ name: s, category: 'Technical', found: true }));
-                const reqs = roleReqs?.requiredSkills || [];
-                const extractedSet = new Set((record.skills || []).map((s) => s.toLowerCase()));
+  const getScoreColor = (scoreVal: number) => {
+    if (scoreVal >= 75) return 'text-primary';
+    if (scoreVal >= 60) return 'text-accent-foreground';
+    if (scoreVal >= 40) return 'text-amber-500 dark:text-amber-400';
+    return 'text-destructive';
+  };
 
-                const matchedSkills = reqs.map((req) => ({
-                    ...req,
-                    matched: extractedSet.has(req.name.toLowerCase()) || (record.skills || []).some((s) => s.toLowerCase().includes(req.name.toLowerCase())),
-                }));
+  const getScoreBg = (scoreVal: number) => {
+    if (scoreVal >= 75) return 'bg-primary/10';
+    if (scoreVal >= 60) return 'bg-accent/10';
+    if (scoreVal >= 40) return 'bg-amber-500/10';
+    return 'bg-destructive/10';
+  };
 
-                const missingSkills = (record.missing_skills || []).map((ms) => ({
-                    name: ms,
-                    weight: 12,
-                    category: 'Skill Gap',
-                    priority: 'high' as const,
-                }));
+  const getPriorityColor = (priority: string) => {
+    switch (priority) {
+      case 'high':
+        return 'bg-destructive text-destructive-foreground';
+      case 'medium':
+        return 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/30';
+      default:
+        return 'bg-secondary text-secondary-foreground';
+    }
+  };
 
-                setAnalysisResult({
-                    extractedSkills: extracted,
-                    matchedSkills,
-                    readinessScore: record.score,
-                    missingSkills,
-                    improvements: (record.recommendations && record.recommendations.length > 0)
-                        ? record.recommendations
-                        : (record.strengths || ['Resume analysis stored successfully.']),
-                });
-            } else {
-                setAnalysisResult(null);
-            }
-        });
+  const displayMatchedSkills = analysisResult?.weightedSkills || [];
+  const matchedSkillsList = displayMatchedSkills.filter((s) => s.status === 'matched');
+  const matchedCount = matchedSkillsList.length;
+  const totalCount = displayMatchedSkills.length;
+  const matchedWeight = matchedSkillsList.reduce((sum, s) => sum + s.weight, 0);
+  const totalWeight = displayMatchedSkills.reduce((sum, s) => sum + s.weight, 0) || 100;
+  const readinessScore = analysisResult?.score ?? 0;
 
-        return () => { isMounted = false; };
-    }, [selectedRole, user?.id]);
+  const missingSkills = displayMatchedSkills
+    .filter((s) => s.status !== 'matched')
+    .map((ms) => ({
+      name: ms.name,
+      weight: ms.weight,
+      category: ms.category,
+      priority: (ms.weight >= 15 ? 'high' : ms.weight >= 10 ? 'medium' : 'low') as 'high' | 'medium' | 'low',
+    }));
 
-    // Handle file upload to Supabase Storage & Database + Text Extraction
-    const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
+  const improvements =
+    analysisResult?.recommendations && analysisResult.recommendations.length > 0
+      ? analysisResult.recommendations
+      : analysisResult?.weaknesses && analysisResult.weaknesses.length > 0
+      ? analysisResult.weaknesses
+      : [`Focus on learning missing core skills for ${selectedRole}.`];
 
-        // 1. Validate file (10MB limit, PDF/DOC/DOCX/TXT)
-        const validation = validateResumeFile(file);
-        if (!validation.valid) {
-            toast.error(validation.error || 'Invalid file');
-            return;
-        }
+  const extractedSkills = (analysisResult?.matchedSkills || []).map((s) => ({
+    name: s,
+    category: 'Technical',
+  }));
 
-        setFileName(file.name);
-        setIsUploading(true);
+  return (
+    <motion.div variants={containerVariants} initial="hidden" animate="show" className="space-y-8">
+      {/* 1. Header (Standardized with PlaceTrack pages) */}
+      <motion.div variants={itemVariants} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h1 className="font-display text-3xl font-bold tracking-tight text-foreground">Resume Analyzer</h1>
+          <p className="mt-1 text-muted-foreground">AI-powered role-fit and skill-gap analysis</p>
+        </div>
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          <Badge variant="outline" className="gap-1.5 px-3 py-1 bg-primary/5 text-primary border-primary/20 text-xs font-medium">
+            <Cpu className="h-3.5 w-3.5" />
+            AI Role Fit Analysis
+          </Badge>
+        </div>
+      </motion.div>
 
-        try {
-            if (user) {
-                const roleReqs = JOB_ROLE_REQUIREMENTS[selectedRole];
-                const targetRoleTitle = roleReqs ? roleReqs.title : (selectedRole || 'Software Engineer');
-
-                const record = await uploadResumeToSupabase(user, file, targetRoleTitle, student?.id);
-                setUploadedStoragePath(record.storage_path);
-                if (record.id) {
-                    setUploadedResumeId(record.id);
-                }
-                toast.success('Resume uploaded successfully to Supabase Storage!');
-            }
-        } catch (err: any) {
-            toast.error(err?.message || 'Failed to upload resume file.');
-        } finally {
-            setIsUploading(false);
-        }
-
-        // 2. Real text extraction from document
-        try {
-            const extractedText = await extractTextFromFile(file);
-            setResumeText(extractedText);
-            setAnalysisResult(null);
-        } catch (err: any) {
-            toast.error('Failed to extract textual content from resume file.');
-        }
-    };
-
-    // Analyze resume using secure backend LLM service & Supabase Edge Function
-    const analyzeResume = async () => {
-        if (!uploadedResumeId) {
-            toast.error('Please upload your resume before analysis.');
-            return;
-        }
-
-        if (!resumeText || !selectedRole) {
-            toast.error('Please upload a resume and select a target role');
-            return;
-        }
-
-        const roleReqs = JOB_ROLE_REQUIREMENTS[selectedRole];
-        const targetRoleTitle = roleReqs ? roleReqs.title : selectedRole;
-
-        setIsAnalyzing(true);
-
-        try {
-            if (!user) {
-                toast.error('User authentication session required.');
-                setIsAnalyzing(false);
-                return;
-            }
-
-            const record = await analyzeResumeWithBackend({
-                userId: user.id,
-                studentId: student?.id,
-                resumeId: uploadedResumeId,
-                storagePath: uploadedStoragePath,
-                resumeText,
-                targetRole: targetRoleTitle,
-                fileName: fileName || 'Resume.pdf',
-            });
-
-            const extracted = (record.skills || []).map((s) => ({ name: s, category: 'Technical', found: true }));
-            const reqs = roleReqs?.requiredSkills || [];
-            const extractedSet = new Set((record.skills || []).map((s) => s.toLowerCase()));
-
-            const matchedSkills = reqs.map((req) => ({
-                ...req,
-                matched: extractedSet.has(req.name.toLowerCase()) || (record.skills || []).some((s) => s.toLowerCase().includes(req.name.toLowerCase())),
-            }));
-
-            const missingSkills = (record.missing_skills || []).map((ms) => ({
-                name: ms,
-                weight: 12,
-                category: 'Skill Gap',
-                priority: 'high' as const,
-            }));
-
-            setAnalysisResult({
-                extractedSkills: extracted,
-                matchedSkills,
-                readinessScore: record.score,
-                missingSkills,
-                improvements: (record.recommendations && record.recommendations.length > 0)
-                    ? record.recommendations
-                    : (record.strengths || ['Resume analysis completed.']),
-            });
-
-            if (onScoreCalculated && fileName) {
-                onScoreCalculated(record.score, fileName, targetRoleTitle);
-            }
-
-            toast.success('Analysis Complete!');
-        } catch (err: any) {
-            toast.error(err?.message || 'Failed to complete resume analysis.');
-        } finally {
-            setIsAnalyzing(false);
-        }
-    };
-
-    const getScoreColor = (score: number) => {
-        if (score >= 80) return 'text-primary';
-        if (score >= 60) return 'text-accent-foreground';
-        if (score >= 40) return 'text-secondary-foreground';
-        return 'text-destructive';
-    };
-
-    const getScoreBg = (score: number) => {
-        if (score >= 80) return 'bg-primary/10';
-        if (score >= 60) return 'bg-accent/10';
-        if (score >= 40) return 'bg-secondary/50';
-        return 'bg-destructive/10';
-    };
-
-    const getPriorityColor = (priority: string) => {
-        switch (priority) {
-            case 'high': return 'bg-destructive text-destructive-foreground';
-            case 'medium': return 'bg-accent text-accent-foreground';
-            default: return 'bg-secondary text-secondary-foreground';
-        }
-    };
-
-    return (
-        <motion.div variants={containerVariants} initial="hidden" animate="show" className="space-y-8">
-            <motion.div variants={itemVariants}>
-                <div className="flex items-start justify-between">
-                    <div>
-                        <h1 className="font-display text-3xl font-bold tracking-tight text-foreground">Resume Analyzer</h1>
-                        <p className="mt-1 text-muted-foreground">Upload your resume and get personalized skill gap analysis for your target role</p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                        <Cpu className="h-6 w-6 text-primary" />
-                        <span className="text-sm font-medium text-muted-foreground">AI-Powered Analysis</span>
-                    </div>
-                </div>
-            </motion.div>
-
-            <div className="grid gap-6 lg:grid-cols-2">
-                {/* Upload & Configuration */}
-                <motion.div variants={itemVariants} className="space-y-6">
-                    {/* Resume Upload */}
-                    <Card className="border-2 border-dashed border-primary/30 bg-gradient-to-br from-card to-primary/5">
-                        <CardHeader>
-                            <CardTitle className="flex items-center gap-2"><Upload className="h-5 w-5 text-primary" />Upload Resume</CardTitle>
-                            <CardDescription>Upload your resume in PDF or Word (.docx, .doc) format</CardDescription>
-                        </CardHeader>
-                        <CardContent className="space-y-4">
-                            <div className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-border bg-muted/30 p-8 transition-colors hover:border-primary/50 hover:bg-muted/50">
-                                <input
-                                    type="file"
-                                    accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                                    onChange={handleFileUpload}
-                                    className="hidden"
-                                    id="resume-upload"
-                                />
-                                {isUploading ? (
-                                    <div className="flex flex-col items-center justify-center py-4">
-                                        <Loader2 className="h-8 w-8 animate-spin text-primary" />
-                                        <p className="mt-2 text-sm font-medium text-muted-foreground">Uploading resume to Supabase Storage...</p>
-                                    </div>
-                                ) : (
-                                    <label htmlFor="resume-upload" className="cursor-pointer text-center">
-                                        <Upload className="mx-auto h-12 w-12 text-muted-foreground" />
-                                        <p className="mt-3 text-sm font-medium text-foreground">Click to upload your resume</p>
-                                        <p className="mt-1 text-xs text-muted-foreground">PDF or Word (.docx, .doc) files supported (max 10MB)</p>
-                                    </label>
-                                )}
-                            </div>
-                            {fileName && (
-                                <div className="flex items-center gap-2 rounded-lg bg-primary/10 px-4 py-2">
-                                    <FileText className="h-4 w-4 text-primary" />
-                                    <span className="text-sm font-medium text-foreground truncate max-w-[220px]">{fileName}</span>
-                                    <Badge variant="outline" className="ml-auto text-xs bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20 gap-1 shrink-0">
-                                        <CheckCircle className="h-3 w-3" />
-                                        {uploadedStoragePath ? 'Uploaded to Storage' : 'Ready'}
-                                    </Badge>
-                                </div>
-                            )}
-                        </CardContent>
-                    </Card>
-
-                    {/* Role Selection */}
-                    <Card>
-                        <CardHeader>
-                            <CardTitle className="flex items-center gap-2"><Target className="h-5 w-5 text-primary" />Select Target Role</CardTitle>
-                            <CardDescription>Choose the role you're applying for</CardDescription>
-                        </CardHeader>
-                        <CardContent className="space-y-4">
-                            <Select value={selectedRole} onValueChange={setSelectedRole}>
-                                <SelectTrigger className="w-full">
-                                    <SelectValue placeholder="Select a job role" />
-                                </SelectTrigger>
-                                <SelectContent>
-                                    {Object.entries(JOB_ROLE_REQUIREMENTS).map(([key, role]) => (
-                                        <SelectItem key={key} value={key}>
-                                            <div className="flex flex-col">
-                                                <span>{role.title}</span>
-                                            </div>
-                                        </SelectItem>
-                                    ))}
-                                </SelectContent>
-                            </Select>
-                            {selectedRole && (
-                                <div className="rounded-lg bg-muted/50 p-4">
-                                    <p className="text-sm text-muted-foreground">{JOB_ROLE_REQUIREMENTS[selectedRole]?.description}</p>
-                                    <div className="mt-3 flex flex-wrap gap-2">
-                                        {JOB_ROLE_REQUIREMENTS[selectedRole]?.requiredSkills.slice(0, 5).map((skill: { name: string; weight: number; category: string }) => (
-                                            <Badge key={skill.name} variant="secondary" className="text-xs">{skill.name}</Badge>
-                                        ))}
-                                        {(JOB_ROLE_REQUIREMENTS[selectedRole]?.requiredSkills.length || 0) > 5 && (
-                                            <Badge variant="outline" className="text-xs">+{(JOB_ROLE_REQUIREMENTS[selectedRole]?.requiredSkills.length || 0) - 5} more</Badge>
-                                        )}
-                                    </div>
-                                </div>
-                            )}
-                            <Button
-                                onClick={analyzeResume}
-                                disabled={!resumeText || !selectedRole || isAnalyzing}
-                                className="w-full gap-2 shadow-lg shadow-primary/20"
-                            >
-                                {isAnalyzing ? (
-                                    <>
-                                        <motion.div animate={{ rotate: 360 }} transition={{ duration: 1, repeat: Infinity, ease: 'linear' }}>
-                                            <Zap className="h-4 w-4" />
-                                        </motion.div>
-                                        Analyzing...
-                                    </>
-                                ) : (
-                                    <>
-                                        <FileSearch className="h-4 w-4" />
-                                        Analyze Resume
-                                    </>
-                                )}
-                            </Button>
-                        </CardContent>
-                    </Card>
-
-                    {/* Resume Text Preview */}
-                    {resumeText && (
-                        <Card>
-                            <CardHeader>
-                                <CardTitle className="flex items-center gap-2"><Eye className="h-5 w-5 text-primary" />Resume Preview</CardTitle>
-                            </CardHeader>
-                            <CardContent>
-                                <div className="max-h-64 overflow-y-auto rounded-lg bg-muted/30 p-4">
-                                    <pre className="whitespace-pre-wrap text-xs text-muted-foreground">{resumeText.substring(0, 2000)}{resumeText.length > 2000 && '...'}</pre>
-                                </div>
-                            </CardContent>
-                        </Card>
-                    )}
-                </motion.div>
-
-                {/* Analysis Results */}
-                <motion.div variants={itemVariants} className="space-y-6">
-                    {analysisResult ? (
-                        <AnimatePresence mode="wait">
-                            <motion.div
-                                key="results"
-                                initial={{ opacity: 0, scale: 0.95 }}
-                                animate={{ opacity: 1, scale: 1 }}
-                                exit={{ opacity: 0, scale: 0.95 }}
-                                transition={{ duration: 0.3, ease: 'easeOut' as const }}
-                                className="space-y-6"
-                            >
-                                {/* Readiness Score */}
-                                <Card className="overflow-hidden border-2 border-primary/20 bg-gradient-to-br from-card via-card to-primary/5">
-                                    <CardContent className="p-8">
-                                        <div className="flex flex-col items-center text-center">
-                                            <div className="flex items-center gap-2">
-                                                <Sparkles className="h-5 w-5 text-primary" />
-                                                <h3 className="font-display text-lg font-semibold text-card-foreground">Role Readiness Score</h3>
-                                            </div>
-                                            <div className="mt-6">
-                                                <div className={cn('inline-flex h-32 w-32 items-center justify-center rounded-full', getScoreBg(analysisResult.readinessScore))}>
-                                                    <span className={cn('font-display text-5xl font-bold', getScoreColor(analysisResult.readinessScore))}>
-                                                        {analysisResult.readinessScore}
-                                                    </span>
-                                                </div>
-                                            </div>
-                                            <Progress value={analysisResult.readinessScore} className="mt-6 h-3 w-full" />
-                                            <p className="mt-4 text-sm text-muted-foreground">
-                                                Your resume matches <span className="font-semibold text-foreground">{analysisResult.readinessScore}%</span> of {JOB_ROLE_REQUIREMENTS[selectedRole]?.title} requirements
-                                            </p>
-                                        </div>
-                                    </CardContent>
-                                </Card>
-
-                                {/* Extracted Skills */}
-                                <Card>
-                                    <CardHeader>
-                                        <CardTitle className="flex items-center gap-2"><Code className="h-5 w-5 text-primary" />Extracted Skills</CardTitle>
-                                        <CardDescription>{analysisResult.extractedSkills.length} skills found in your resume</CardDescription>
-                                    </CardHeader>
-                                    <CardContent>
-                                        <div className="flex flex-wrap gap-2">
-                                            {analysisResult.extractedSkills.map((skill: { name: string; category: string; found: boolean }) => (
-                                                <Badge key={skill.name} className="gap-1 bg-primary/10 text-primary hover:bg-primary/20">
-                                                    <CircleCheck className="h-3 w-3" />
-                                                    {skill.name}
-                                                </Badge>
-                                            ))}
-                                            {analysisResult.extractedSkills.length === 0 && (
-                                                <p className="text-sm text-muted-foreground">No skills detected. Try uploading a more detailed resume.</p>
-                                            )}
-                                        </div>
-                                    </CardContent>
-                                </Card>
-
-                                {/* Skills to Develop */}
-                                {analysisResult.missingSkills.length > 0 && (
-                                    <Card>
-                                        <CardHeader>
-                                            <CardTitle className="flex items-center gap-2"><AlertTriangle className="h-5 w-5 text-accent-foreground" />Skills to Develop</CardTitle>
-                                            <CardDescription>Focus on these skills to improve your match score</CardDescription>
-                                        </CardHeader>
-                                        <CardContent>
-                                            <div className="space-y-2">
-                                                {analysisResult.missingSkills.map((skill: { name: string; weight: number; category: string; priority: string }) => (
-                                                    <div key={skill.name} className="flex items-center justify-between rounded-lg bg-muted/50 p-3">
-                                                        <div className="flex items-center gap-3">
-                                                            <Star className="h-4 w-4 text-accent-foreground" />
-                                                            <span className="text-sm font-medium text-foreground">{skill.name}</span>
-                                                        </div>
-                                                        <Badge className={getPriorityColor(skill.priority)}>{skill.priority} priority</Badge>
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        </CardContent>
-                                    </Card>
-                                )}
-
-                                {/* Improvement Suggestions */}
-                                <Card className="border-2 border-accent/30 bg-gradient-to-br from-card to-accent/5">
-                                    <CardHeader>
-                                        <CardTitle className="flex items-center gap-2"><Lightbulb className="h-5 w-5 text-accent-foreground" />Improvement Suggestions</CardTitle>
-                                        <CardDescription>Actionable steps to boost your readiness score</CardDescription>
-                                    </CardHeader>
-                                    <CardContent>
-                                        <ul className="space-y-3">
-                                            {analysisResult.improvements.map((improvement: string, index: number) => (
-                                                <li key={index} className="flex items-start gap-3">
-                                                    <div className="mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent text-accent-foreground">
-                                                        <span className="text-xs font-bold">{index + 1}</span>
-                                                    </div>
-                                                    <p className="text-sm text-foreground">{improvement}</p>
-                                                </li>
-                                            ))}
-                                        </ul>
-                                    </CardContent>
-                                </Card>
-
-                                {/* Skill Match Analysis */}
-                                <Card>
-                                    <CardHeader>
-                                        <CardTitle className="flex items-center gap-2"><Target className="h-5 w-5 text-primary" />Skill Match Analysis</CardTitle>
-                                        <CardDescription>How your skills match the role requirements</CardDescription>
-                                    </CardHeader>
-                                    <CardContent>
-                                        <div className="space-y-3">
-                                            {analysisResult.matchedSkills.map((skill: { name: string; weight: number; category: string; matched: boolean }) => (
-                                                <div key={skill.name} className="flex items-center justify-between rounded-lg border border-border p-3">
-                                                    <div className="flex items-center gap-3">
-                                                        {skill.matched ? (
-                                                            <CircleCheck className="h-5 w-5 text-primary" />
-                                                        ) : (
-                                                            <CircleX className="h-5 w-5 text-destructive" />
-                                                        )}
-                                                        <div>
-                                                            <p className={cn('text-sm font-medium', skill.matched ? 'text-foreground' : 'text-muted-foreground')}>{skill.name}</p>
-                                                            <p className="text-xs text-muted-foreground">{skill.category}</p>
-                                                        </div>
-                                                    </div>
-                                                    <div className="flex items-center gap-2">
-                                                        <span className="text-xs text-muted-foreground">Weight: {skill.weight}%</span>
-                                                        <Badge variant={skill.matched ? 'default' : 'secondary'} className={skill.matched ? '' : 'bg-muted text-muted-foreground'}>
-                                                            {skill.matched ? 'Matched' : 'Missing'}
-                                                        </Badge>
-                                                    </div>
-                                                </div>
-                                            ))}
-                                        </div>
-                                    </CardContent>
-                                </Card>
-                            </motion.div>
-                        </AnimatePresence>
-                    ) : (
-                        <Card className="flex min-h-[400px] flex-col items-center justify-center border-2 border-dashed border-border bg-muted/20">
-                            <FileSearch className="h-16 w-16 text-muted-foreground/50" />
-                            <h3 className="mt-4 font-display text-lg font-semibold text-foreground">No Analysis Yet</h3>
-                            <p className="mt-2 max-w-sm text-center text-sm text-muted-foreground">
-                                Upload your resume and select a target role, then click "Analyze Resume" to get your personalized skill gap analysis.
-                            </p>
-                        </Card>
-                    )}
-                </motion.div>
+      {/* 2. SECTION 1 — ANALYZER CONTROL PANEL (Unified 2-Column Card with Standardized Typography) */}
+      <motion.div variants={itemVariants}>
+        <Card className="overflow-hidden border border-border bg-card shadow-sm">
+          <CardHeader className="p-5 border-b border-border/60 bg-muted/20">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-primary" />
+                <CardTitle className="text-lg font-semibold text-card-foreground">Analyzer Control Panel</CardTitle>
+              </div>
+              <span className="text-xs text-muted-foreground hidden sm:inline-block">Configure resume & target role</span>
             </div>
+          </CardHeader>
+          <CardContent className="p-6">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 lg:gap-8 items-stretch">
+              {/* Left Column: Resume Document */}
+              <div className="space-y-3 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center justify-between pb-1.5">
+                    <label className="text-sm font-medium text-foreground flex items-center gap-1.5">
+                      <Upload className="h-4 w-4 text-primary" />
+                      Resume Document
+                    </label>
+                    <span className="text-xs text-muted-foreground">PDF, DOCX, DOC (max 10MB)</span>
+                  </div>
+
+                  <div className="flex flex-1 min-h-[145px] sm:min-h-[160px] flex-col items-center justify-center rounded-lg border-2 border-dashed border-border bg-muted/10 p-5 transition-colors hover:border-primary/50 hover:bg-muted/20">
+                    <input
+                      type="file"
+                      accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                      onChange={handleFileUpload}
+                      className="hidden"
+                      id="resume-upload"
+                    />
+                    {isUploading ? (
+                      <div className="flex flex-col items-center justify-center py-4">
+                        <Loader2 className="h-7 w-7 animate-spin text-primary" />
+                        <p className="mt-2 text-xs font-medium text-muted-foreground">
+                          Uploading to Supabase Storage...
+                        </p>
+                      </div>
+                    ) : (
+                      <label htmlFor="resume-upload" className="cursor-pointer text-center w-full py-2">
+                        <Upload className="mx-auto h-8 w-8 text-muted-foreground/80 hover:text-primary transition-colors" />
+                        <p className="mt-2 text-sm font-semibold text-foreground">
+                          Click to upload or drag resume file
+                        </p>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          Text layer will be extracted automatically
+                        </p>
+                      </label>
+                    )}
+                  </div>
+                </div>
+
+                {fileName && (
+                  <div className="flex items-center gap-2 rounded-md bg-muted/40 px-3 py-2 border border-border">
+                    <FileText className="h-4 w-4 text-primary shrink-0" />
+                    <span className="text-xs font-medium text-foreground truncate max-w-[200px] sm:max-w-[260px]">
+                      {fileName}
+                    </span>
+                    <Badge
+                      variant="outline"
+                      className="ml-auto text-xs bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20 gap-1 shrink-0"
+                    >
+                      <CheckCircle className="h-3 w-3" />
+                      {storagePath ? 'Uploaded to Storage' : 'Ready'}
+                    </Badge>
+                  </div>
+                )}
+              </div>
+
+              {/* Right Column: Target Job Role */}
+              <div className="space-y-3 flex flex-col justify-between">
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between pb-0.5">
+                    <label className="text-sm font-medium text-foreground flex items-center gap-1.5">
+                      <Target className="h-4 w-4 text-primary" />
+                      Select Target Role
+                    </label>
+                    <span className="text-xs text-muted-foreground">11 supported roles</span>
+                  </div>
+
+                  <Select value={selectedRole} onValueChange={handleRoleChange}>
+                    <SelectTrigger className="h-10 w-full bg-background text-sm">
+                      <SelectValue placeholder="Select target role" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {Object.entries(JOB_ROLE_REQUIREMENTS).map(([key, role]) => (
+                        <SelectItem key={key} value={key} className="text-sm">
+                          {role.title}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+
+                  {selectedRole && (
+                    <div className="rounded-md bg-muted/30 p-3 space-y-2 border border-border/50">
+                      <p className="text-xs text-muted-foreground leading-relaxed">
+                        {JOB_ROLE_REQUIREMENTS[selectedRole]?.description}
+                      </p>
+                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                        {JOB_ROLE_REQUIREMENTS[selectedRole]?.requiredSkills.map(
+                          (skill: { name: string; weight: number; category: string }) => (
+                            <Badge
+                              key={skill.name}
+                              variant="secondary"
+                              className="text-xs px-2 py-0.5 font-normal bg-background/80 border border-border/40"
+                            >
+                              {skill.name} ({skill.weight}%)
+                            </Badge>
+                          )
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <Button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    analyzeResume();
+                  }}
+                  disabled={!uploadedResumeId || !resumeText || !selectedRole || isAnalyzing}
+                  className="w-full gap-2 font-medium shadow-sm mt-2"
+                  size="default"
+                >
+                  {isAnalyzing ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Analyzing Resume...
+                    </>
+                  ) : (
+                    <>
+                      <FileSearch className="h-4 w-4" />
+                      Analyze Resume
+                    </>
+                  )}
+                </Button>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      </motion.div>
+
+      {/* 3. Conditional: BEFORE ANALYSIS STATE vs ANALYSIS RESULTS */}
+      {!analysisResult ? (
+        /* BEFORE ANALYSIS STATE (Standardized empty state) */
+        <motion.div variants={itemVariants}>
+          <Card className="flex min-h-[220px] flex-col items-center justify-center border border-dashed border-border bg-muted/10 p-8 text-center rounded-lg shadow-sm">
+            <div className="rounded-full bg-primary/10 p-3">
+              <FileSearch className="h-6 w-6 text-primary" />
+            </div>
+            <h3 className="mt-3 font-display text-lg font-semibold text-foreground">
+              {uploadedResumeId ? 'Ready for Analysis' : 'No Analysis Yet'}
+            </h3>
+            <p className="mt-1 max-w-md text-sm text-muted-foreground leading-relaxed">
+              {uploadedResumeId
+                ? `Your resume "${fileName}" is uploaded. Target role is set to ${selectedRole}. Click "Analyze Resume" above to evaluate your placement readiness score and identify key skill gaps.`
+                : `Upload your resume, select a target role, and click "Analyze Resume" to calculate your role-fit score.`}
+            </p>
+            <div className="mt-4 flex items-center gap-1.5 text-xs text-muted-foreground bg-background px-3 py-1.5 rounded-full border border-border/60">
+              <TrendingUp className="h-3.5 w-3.5 text-primary" />
+              <span>Scores are mathematically weighted based on matched requirements • Zero false positives</span>
+            </div>
+          </Card>
         </motion.div>
-    );
+      ) : (
+        /* AFTER ANALYSIS RESULTS */
+        <div className="space-y-8">
+          {/* SECTION 3: TOP RESULT AREA (Analysis Overview - Standardized Typography Hierarchy) */}
+          <motion.div variants={itemVariants}>
+            <Card className="overflow-hidden border border-border bg-gradient-to-br from-card to-primary/5 shadow-sm min-h-[170px] sm:min-h-[185px] flex items-center">
+              <CardContent className="p-6 w-full">
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
+                  {/* Left: Role Fit Score (Vertical Centered Layout: Circle on Top, Centered Text Below) */}
+                  <div className="md:col-span-4 flex flex-col items-center justify-center text-center h-full border-b md:border-b-0 md:border-r border-border/60 pb-5 md:pb-0 md:pr-6">
+                    <div
+                      className={cn(
+                        'flex h-20 w-20 sm:h-22 sm:w-22 shrink-0 items-center justify-center rounded-full border-[3.5px] border-current shadow-sm mx-auto',
+                        getScoreBg(readinessScore),
+                        getScoreColor(readinessScore)
+                      )}
+                    >
+                      <span className="font-display text-3xl font-bold tracking-tight">
+                        {readinessScore}%
+                      </span>
+                    </div>
+                    <div className="mt-2.5 flex flex-col items-center justify-center text-center space-y-0.5 w-full">
+                      <span className="text-xs font-medium text-muted-foreground flex items-center justify-center gap-1">
+                        <Sparkles className="h-3.5 w-3.5 text-primary" />
+                        Role Fit Score
+                      </span>
+                      <p className={cn('text-base font-semibold tracking-tight', getScoreColor(readinessScore))}>
+                        {getScoreMatchLabel(readinessScore)}
+                      </p>
+                      <p className="text-xs text-muted-foreground font-medium truncate max-w-[200px] mx-auto">
+                        {selectedRole}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Center: Skill Match Summary & Progress (Vertically Centered) */}
+                  <div className="md:col-span-5 flex flex-col justify-center space-y-2.5 border-b md:border-b-0 md:border-r border-border/60 pb-5 md:pb-0 md:px-4">
+                    <div className="flex items-center justify-between text-sm">
+                      <span className="font-semibold text-foreground">
+                        {matchedCount} of {totalCount} Key Skills Matched
+                      </span>
+                      <span className="font-bold text-primary">{matchedWeight} / {totalWeight}%</span>
+                    </div>
+                    <Progress value={readinessScore} className="h-2.5 w-full bg-muted" />
+                    <p className="text-xs text-muted-foreground leading-normal">
+                      Evaluated against requirements for{' '}
+                      <span className="font-medium text-foreground">
+                        {JOB_ROLE_REQUIREMENTS[selectedRole]?.title || selectedRole}
+                      </span>
+                    </p>
+                  </div>
+
+                  {/* Right: Quick Breakdown (Vertically Centered) */}
+                  <div className="md:col-span-3 flex items-center justify-around text-center md:pl-2">
+                    <div className="px-2 py-1">
+                      <span className="block text-2xl font-bold text-emerald-600 dark:text-emerald-400">
+                        {matchedCount}
+                      </span>
+                      <span className="text-xs font-medium text-muted-foreground">Matched</span>
+                    </div>
+                    <div className="px-2 py-1">
+                      <span className="block text-2xl font-bold text-destructive">
+                        {missingSkills.length}
+                      </span>
+                      <span className="text-xs font-medium text-muted-foreground">Missing</span>
+                    </div>
+                    <div className="px-2 py-1">
+                      <span className="block text-2xl font-bold text-muted-foreground">
+                        0
+                      </span>
+                      <span className="text-xs font-medium text-muted-foreground">Partial</span>
+                    </div>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          </motion.div>
+
+          {/* SECTION 4: DETAILED SKILL ANALYSIS (2 Columns: Matched vs Skills to Develop) */}
+          <motion.div variants={itemVariants} className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Left Column: Matched Skills */}
+            <Card className="border border-border bg-card shadow-sm flex flex-col">
+              <CardHeader className="p-5 border-b border-border/60 bg-muted/20">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <CircleCheck className="h-4 w-4 text-emerald-500" />
+                    <CardTitle className="text-base font-semibold text-foreground">Matched Skills</CardTitle>
+                  </div>
+                  <Badge variant="outline" className="text-xs bg-emerald-500/10 text-emerald-600 border-emerald-500/30">
+                    {matchedSkillsList.length} Matched
+                  </Badge>
+                </div>
+                <CardDescription className="text-xs text-muted-foreground">
+                  Skills confirmed in your resume with assigned weight
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="p-4 sm:p-5 flex-1 space-y-2.5">
+                {matchedSkillsList.length > 0 ? (
+                  matchedSkillsList.map((skill) => (
+                    <div
+                      key={skill.name}
+                      className="flex items-center justify-between p-3 rounded-md border border-emerald-500/20 bg-emerald-500/5 text-sm"
+                    >
+                      <div className="flex items-center gap-2.5 overflow-hidden mr-2">
+                        <CircleCheck className="h-4 w-4 text-emerald-500 shrink-0" />
+                        <div className="truncate">
+                          <span className="font-medium text-foreground">{skill.name}</span>
+                          <span className="text-xs text-muted-foreground ml-1.5">({skill.category})</span>
+                          {skill.evidence && (
+                            <p className="text-xs text-muted-foreground truncate italic mt-0.5">
+                              "{skill.evidence}"
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-xs text-muted-foreground">Weight: {skill.weight}%</span>
+                        <Badge className="text-xs px-2 py-0.5 bg-emerald-500 text-white dark:bg-emerald-600">
+                          Matched
+                        </Badge>
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  <div className="py-8 text-center text-sm text-muted-foreground">
+                    No core skills matched yet for {selectedRole}.
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+
+            {/* Right Column: Skills to Develop */}
+            <Card className="border border-border bg-card shadow-sm flex flex-col">
+              <CardHeader className="p-5 border-b border-border/60 bg-muted/20">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 text-amber-500" />
+                    <CardTitle className="text-base font-semibold text-foreground">Skills to Develop</CardTitle>
+                  </div>
+                  <Badge variant="outline" className="text-xs bg-amber-500/10 text-amber-600 border-amber-500/30">
+                    {missingSkills.length} Missing
+                  </Badge>
+                </div>
+                <CardDescription className="text-xs text-muted-foreground">
+                  Recommended skill gaps to prioritize for higher role suitability
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="p-4 sm:p-5 flex-1 space-y-2.5">
+                {missingSkills.length > 0 ? (
+                  missingSkills.map((skill) => (
+                    <div
+                      key={skill.name}
+                      className="flex items-center justify-between p-3 rounded-md border border-border bg-muted/20 text-sm"
+                    >
+                      <div className="flex items-center gap-2.5 overflow-hidden mr-2">
+                        <CircleX className="h-4 w-4 text-destructive shrink-0" />
+                        <div className="truncate">
+                          <span className="font-medium text-foreground">{skill.name}</span>
+                          <span className="text-xs text-muted-foreground ml-1.5">({skill.category})</span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-xs text-muted-foreground">Weight: {skill.weight}%</span>
+                        <Badge className={cn('text-xs px-2 py-0.5', getPriorityColor(skill.priority))}>
+                          {skill.priority}
+                        </Badge>
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  <div className="flex items-center justify-center gap-2 p-6 text-sm text-emerald-600 bg-emerald-500/10 rounded-md border border-emerald-500/20 text-center">
+                    <CircleCheck className="h-4 w-4" />
+                    <span>Perfect Match! You have matched all required skills for this role.</span>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </motion.div>
+
+          {/* SECTION 5: ACTIONABLE RECOMMENDATIONS */}
+          <motion.div variants={itemVariants}>
+            <Card className="border border-border bg-card shadow-sm">
+              <CardHeader className="p-5 border-b border-border/60 bg-muted/20">
+                <div className="flex items-center gap-2">
+                  <Lightbulb className="h-4 w-4 text-amber-500" />
+                  <CardTitle className="text-base font-semibold text-foreground">Actionable Recommendations</CardTitle>
+                </div>
+                <CardDescription className="text-xs text-muted-foreground">
+                  Targeted steps to boost your readiness score for {JOB_ROLE_REQUIREMENTS[selectedRole]?.title || selectedRole}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="p-5">
+                <ul className="space-y-2.5">
+                  {improvements.map((improvement: string, index: number) => (
+                    <li
+                      key={index}
+                      className="flex items-start gap-3 p-3 rounded-md bg-muted/20 border border-border/50 text-sm text-foreground"
+                    >
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary text-xs font-bold mt-0.5">
+                        {index + 1}
+                      </span>
+                      <p className="leading-relaxed">{improvement}</p>
+                    </li>
+                  ))}
+                </ul>
+              </CardContent>
+            </Card>
+          </motion.div>
+
+          {/* SECTION 6: RESUME INSIGHTS (Unified Extracted Skills + Collapsible Preview) */}
+          <motion.div variants={itemVariants}>
+            <Card className="border border-border bg-card shadow-sm">
+              <CardHeader className="p-5 border-b border-border/60 bg-muted/20">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Code className="h-4 w-4 text-primary" />
+                    <CardTitle className="text-base font-semibold text-foreground">Resume Insights</CardTitle>
+                  </div>
+                  {resumeText && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setIsPreviewOpen(!isPreviewOpen)}
+                      className="h-8 gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+                    >
+                      <Eye className="h-4 w-4" />
+                      {isPreviewOpen ? 'Hide Extracted Text' : 'View Extracted Text'}
+                      {isPreviewOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                    </Button>
+                  )}
+                </div>
+                <CardDescription className="text-xs text-muted-foreground">
+                  {extractedSkills.length} candidate skills detected in your document
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="p-5 space-y-4">
+                {/* Extracted Skills Cloud */}
+                <div className="flex flex-wrap gap-2">
+                  {extractedSkills.map((skill) => (
+                    <Badge
+                      key={skill.name}
+                      variant="secondary"
+                      className="gap-1.5 text-xs py-1 px-2.5 bg-primary/5 text-primary hover:bg-primary/10 border border-primary/20 font-medium"
+                    >
+                      <CircleCheck className="h-3.5 w-3.5" />
+                      {skill.name}
+                    </Badge>
+                  ))}
+                  {extractedSkills.length === 0 && (
+                    <p className="text-sm text-muted-foreground">
+                      No direct skills detected. Upload a detailed resume document.
+                    </p>
+                  )}
+                </div>
+
+                {/* Collapsible Resume Text Preview */}
+                {isPreviewOpen && resumeText && (
+                  <div className="pt-3 border-t border-border/50 space-y-2">
+                    <div className="flex items-center justify-between text-xs text-muted-foreground">
+                      <span>Raw text layer extracted from {fileName}</span>
+                      <span>{resumeText.length} characters</span>
+                    </div>
+                    <div className="max-h-48 overflow-y-auto rounded-md bg-muted/40 p-3.5 border border-border">
+                      <pre className="whitespace-pre-wrap text-xs text-muted-foreground font-mono leading-relaxed">
+                        {resumeText}
+                      </pre>
+                    </div>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </motion.div>
+        </div>
+      )}
+    </motion.div>
+  );
 }

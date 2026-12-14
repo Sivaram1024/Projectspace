@@ -423,7 +423,7 @@ export function AdminManageDrives({ drives, skills, eligibilityCriteria, driveRe
                 </div>
                 <div className="space-y-2">
                     <Label>Eligible Departments</Label>
-                    <p className="text-xs text-muted-foreground">Select specific departments or choose "All Departments" to include all branches.</p>
+                    <p className="text-xs text-muted-foreground">Select specific departments or choose "All Departments" to include all departments.</p>
                     <div className="flex flex-wrap gap-2">
                         <Button type="button" variant={allowedDepartments.includes('All') ? 'default' : 'outline'} size="sm" onClick={() => toggleDepartment('All')} className="font-medium">All Departments</Button>
                         {Object.entries(StudentDepartmentKeyToLabel).map(([_, label]) => (

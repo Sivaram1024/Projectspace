@@ -20,6 +20,7 @@ const LOCAL_STORAGE_RESUMES_KEY = 'placement_portal_uploaded_resumes';
 
 function getLocalUploadedResumes(): ResumeRecord[] {
   try {
+    if (typeof localStorage === 'undefined') return [];
     const raw = localStorage.getItem(LOCAL_STORAGE_RESUMES_KEY);
     return raw ? JSON.parse(raw) : [];
   } catch {
@@ -29,6 +30,7 @@ function getLocalUploadedResumes(): ResumeRecord[] {
 
 function saveLocalUploadedResume(record: ResumeRecord) {
   try {
+    if (typeof localStorage === 'undefined') return;
     const records = getLocalUploadedResumes();
     records.unshift(record);
     localStorage.setItem(LOCAL_STORAGE_RESUMES_KEY, JSON.stringify(records));
@@ -166,6 +168,11 @@ export async function uploadResumeToSupabase(
     if (dbData) {
       record.id = dbData.id;
     }
+  }
+
+  // Ensure record.id is always defined even if running in offline mode
+  if (!record.id) {
+    record.id = `resume_${timestamp}_${randomId}`;
   }
 
   // Save local cache record for fallback

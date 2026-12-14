@@ -1,5 +1,5 @@
 import { supabase, isSupabaseConfigured } from './supabase';
-import type { Student } from '../generated/models/student-model';
+import { departmentToKey, type Student } from '../generated/models/student-model';
 import type { User } from '@supabase/supabase-js';
 
 const LOCAL_STORAGE_PROFILES_KEY = 'placement_portal_student_profiles';
@@ -15,6 +15,9 @@ export interface DBStudentRow {
   department: string | null;
   year: string | null;
   cgpa: number | null;
+  specialization?: string | null;
+  section?: string | null;
+  college_name?: string | null;
   created_at?: string;
   updated_at?: string;
 }
@@ -39,17 +42,25 @@ function saveLocalProfile(userId: string, profile: Student) {
 }
 
 function mapDBRowToStudent(row: DBStudentRow, fallbackEmail: string): Student {
+  // Authoritative academic classification is Department.
+  // Normalize whatever was stored (raw department key, department name, or legacy specialization).
+  const rawDept = row.department || row.specialization;
+  const resolvedDeptKey = departmentToKey(rawDept);
+
   return {
     id: row.id || row.auth_user_id,
     name1: row.full_name || fallbackEmail.split('@')[0] || 'Student',
     rollNumber: row.roll_number || '',
     email: fallbackEmail || row.email || '',
-    departmentKey: (row.department as any) || 'DepartmentKey0',
+    departmentKey: resolvedDeptKey,
     yearKey: (row.year as any) || 'YearKey3',
     cGPA: Number(row.cgpa) || 0.0,
     readinessScore: 0,
     roleKey: 'RoleKey0',
     phoneNumber: row.phone || '',
+    branchOrSpecialization: row.specialization || undefined,
+    section: row.section || undefined,
+    collegeName: row.college_name || undefined,
   };
 }
 
@@ -64,11 +75,17 @@ export async function getOrCreateStudentProfile(user: User): Promise<Student> {
     user.email?.split('@')[0] ||
     'Student';
 
+  const avatarUrl =
+    user.user_metadata?.avatar_url ||
+    user.user_metadata?.picture ||
+    undefined;
+
   const initialProfile: Student = {
     id: user.id,
     name1: defaultName,
     rollNumber: '',
     email: user.email || '',
+    profileImage: avatarUrl,
     departmentKey: 'DepartmentKey0', // Computer Science
     yearKey: 'YearKey3', // 4th Year
     cGPA: 0.0,
@@ -95,7 +112,10 @@ export async function getOrCreateStudentProfile(user: User): Promise<Student> {
       .maybeSingle();
 
     if (data && !error) {
-      return mapDBRowToStudent(data as DBStudentRow, user.email || data.email);
+      const mapped = mapDBRowToStudent(data as DBStudentRow, user.email || data.email);
+      if (avatarUrl && !mapped.profileImage) mapped.profileImage = avatarUrl;
+      saveLocalProfile(user.id, mapped);
+      return mapped;
     }
 
     // 2. Insert new profile if not found (e.g. user created before DB trigger)
@@ -118,10 +138,29 @@ export async function getOrCreateStudentProfile(user: User): Promise<Student> {
       .maybeSingle();
 
     if (!insertError && insertedData) {
-      return mapDBRowToStudent(insertedData as DBStudentRow, user.email || insertedData.email);
+      const mapped = mapDBRowToStudent(insertedData as DBStudentRow, user.email || insertedData.email);
+      if (avatarUrl && !mapped.profileImage) mapped.profileImage = avatarUrl;
+      saveLocalProfile(user.id, mapped);
+      return mapped;
     }
-  } catch {
-    // If table doesn't exist yet or network fails, fallback to local storage
+
+    // 3. Re-query in case a concurrent request or DB trigger already created the row
+    if (insertError) {
+      const { data: existingData, error: retryError } = await supabase
+        .from('students')
+        .select('*')
+        .eq('auth_user_id', user.id)
+        .maybeSingle();
+
+      if (existingData && !retryError) {
+        const mapped = mapDBRowToStudent(existingData as DBStudentRow, user.email || existingData.email);
+        if (avatarUrl && !mapped.profileImage) mapped.profileImage = avatarUrl;
+        saveLocalProfile(user.id, mapped);
+        return mapped;
+      }
+    }
+  } catch (err) {
+    console.warn('[StudentProfileService] Supabase profile query error, using local profile cache:', err);
   }
 
   // Fallback to local profile scoped by user.id
@@ -148,12 +187,12 @@ export async function updateStudentProfile(
     email: user.email || currentProfile.email, // Email is strictly locked to auth user
   };
 
-  // Save to local storage cache
+  // Save to local storage cache immediately
   saveLocalProfile(user.id, updatedProfile);
 
   if (isSupabaseConfigured()) {
     try {
-      const dbUpdates = {
+      const dbUpdates: any = {
         full_name: updatedProfile.name1,
         roll_number: updatedProfile.rollNumber,
         phone: updatedProfile.phoneNumber || '',
@@ -162,13 +201,16 @@ export async function updateStudentProfile(
         cgpa: updatedProfile.cGPA,
         updated_at: new Date().toISOString(),
       };
+      if (updatedProfile.branchOrSpecialization) dbUpdates.specialization = updatedProfile.branchOrSpecialization;
+      if (updatedProfile.section) dbUpdates.section = updatedProfile.section;
+      if (updatedProfile.collegeName) dbUpdates.college_name = updatedProfile.collegeName;
 
       await supabase
         .from('students')
         .update(dbUpdates)
         .eq('auth_user_id', user.id);
-    } catch {
-      // Ignore Supabase update error if table doesn't exist yet
+    } catch (err) {
+      console.warn('[StudentProfileService] Supabase update notice:', err);
     }
   }
 

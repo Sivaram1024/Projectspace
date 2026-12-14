@@ -261,11 +261,12 @@ function SidebarTrigger({ className, onClick, ...props }: React.ComponentProps<t
   );
 }
 
-function SidebarRail({ className, ...props }: React.ComponentProps<'button'>) {
+function SidebarRail({ className, type = 'button', ...props }: React.ComponentProps<'button'>) {
   const { toggleSidebar } = useSidebar();
 
   return (
     <button
+      type={type}
       data-sidebar="rail"
       data-slot="sidebar-rail"
       aria-label="Toggle Sidebar"
@@ -393,12 +394,14 @@ function SidebarGroupLabel({
 function SidebarGroupAction({
   className,
   asChild = false,
+  type = 'button',
   ...props
 }: React.ComponentProps<'button'> & { asChild?: boolean }) {
   const Comp = asChild ? Slot : 'button';
 
   return (
     <Comp
+      type={asChild ? undefined : type}
       data-slot="sidebar-group-action"
       data-sidebar="group-action"
       className={cn(
@@ -475,6 +478,7 @@ function SidebarMenuButton({
   size = 'default',
   tooltip,
   className,
+  type = 'button',
   ...props
 }: React.ComponentProps<'button'> & {
   asChild?: boolean;
@@ -486,6 +490,7 @@ function SidebarMenuButton({
 
   const button = (
     <Comp
+      type={asChild ? undefined : type}
       data-slot="sidebar-menu-button"
       data-sidebar="menu-button"
       data-size={size}
@@ -517,6 +522,7 @@ function SidebarMenuAction({
   className,
   asChild = false,
   showOnHover = false,
+  type = 'button',
   ...props
 }: React.ComponentProps<'button'> & {
   asChild?: boolean;
@@ -526,6 +532,7 @@ function SidebarMenuAction({
 
   return (
     <Comp
+      type={asChild ? undefined : type}
       data-slot="sidebar-menu-action"
       data-sidebar="menu-action"
       className={cn(

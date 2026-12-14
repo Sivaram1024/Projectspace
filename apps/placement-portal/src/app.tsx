@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { Provider as JotaiProvider } from 'jotai';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -7,8 +7,8 @@ import { Toaster } from '@/components/ui/sonner';
 import { toast } from 'sonner';
 import ErrorBoundary from '@/components/system/error-boundary';
 import { InMemoryDataBanner } from '@/generated/components/in-memory-data-banner';
-import { HAS_IN_MEMORY_TABLES, useStudentList, useSkillList, useStudentSkillList, usePlacementDriveList, useNotificationList, useEligibilityCriteriaList, useDriveRequirementList, useDriveApplicationList, useUpdateStudent, useCreateStudentSkill, useDeleteStudentSkill, useCreateDriveApplication, useCreatePlacementDrive, useCreateEligibilityCriteria, useCreateDriveRequirement, useUpdatePlacementDrive, useUpdateEligibilityCriteria, useDeleteDriveRequirement } from '@/generated/hooks';
-import { StudentDepartmentKeyToLabel, StudentYearKeyToLabel, StudentRoleKeyToLabel, type StudentDepartmentKey, type StudentYearKey } from '@/generated/models/student-model';
+import { HAS_IN_MEMORY_TABLES, useStudentList, useSkillList, useStudentSkillList, usePlacementDriveList, useNotificationList, useEligibilityCriteriaList, useDriveRequirementList, useDriveApplicationList, useUpdateStudent, useCreateStudentSkill, useUpdateStudentSkill, useDeleteStudentSkill, useCreateDriveApplication, useCreatePlacementDrive, useCreateEligibilityCriteria, useCreateDriveRequirement, useUpdatePlacementDrive, useUpdateEligibilityCriteria, useDeleteDriveRequirement } from '@/generated/hooks';
+import { StudentDepartmentKeyToLabel, StudentYearKeyToLabel, StudentRoleKeyToLabel, normalizeDepartment, DEPARTMENTS, type Department, type StudentDepartmentKey, type StudentYearKey } from '@/generated/models/student-model';
 import { StudentSkillProficiencyKeyToLabel, type StudentSkillProficiencyKey } from '@/generated/models/student-skill-model';
 import { PlacementDriveStatusKeyToLabel, type PlacementDriveStatusKey } from '@/generated/models/placement-drive-model';
 import { SkillCategoryKeyToLabel } from '@/generated/models/skill-model';
@@ -21,30 +21,50 @@ import type { Notification } from '@/generated/models/notification-model';
 import type { EligibilityCriteria } from '@/generated/models/eligibility-criteria-model';
 import type { DriveRequirement } from '@/generated/models/drive-requirement-model';
 import type { DriveApplication } from '@/generated/models/drive-application-model';
-import { useUser } from '@/hooks/use-user';
 import { AuthProvider, useAuth } from '@/context/auth-context';
+import { ResumeAnalyzerProvider, useResumeAnalyzer } from '@/context/resume-analyzer-context';
 import { getOrCreateStudentProfile, updateStudentProfile } from '@/lib/student-profile-service';
-import { getLatestResumeScore, getLatestResumeAnalysis, saveResumeAnalysis, type ResumeAnalysisRecord } from '@/lib/resume-analysis-service';
+import { getLatestResumeScore, getLatestResumeAnalysis, saveResumeAnalysis, JOB_ROLE_REQUIREMENTS, type ResumeAnalysisRecord, type WeightedSkill } from '@/lib/resume-analysis-service';
+import { evaluatePlacementEligibility, type EligibilityResult } from '@/lib/placement-eligibility-service';
 import { cn } from '@/lib/utils';
 // Student Applied Drives
-function StudentAppliedDrives({ student, drives, applications, eligibilityCriteria }: {
+function StudentAppliedDrives({
+  student,
+  drives,
+  applications,
+  eligibilityCriteria,
+  isLoading = false,
+  onNavigate,
+}: {
   student: Student | undefined;
   drives: PlacementDrive[];
   applications: DriveApplication[];
   eligibilityCriteria: EligibilityCriteria[];
+  isLoading?: boolean;
+  onNavigate?: (view: View) => void;
 }) {
-  // Filter applications for the current student
-  const myApplications = applications.filter((a: DriveApplication) => a.student?.id === student?.id);
+  const { user } = useAuth();
+  const studentId = student?.id || user?.id;
+
+  // Filter applications specifically for the active authenticated student
+  const myApplications = applications.filter((a: DriveApplication) => {
+    return (
+      (studentId && a.student?.id === studentId) ||
+      (user?.id && a.student?.id === user.id)
+    );
+  });
+
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
 
-  // Import DriveApplicationStatusKeyToLabel
+  // Status mapping
   const statusLabels: Record<string, string> = {
     'StatusKey0': 'Applied',
     'StatusKey1': 'Shortlisted',
     'StatusKey2': 'Interview Scheduled',
     'StatusKey3': 'Selected',
     'StatusKey4': 'Rejected',
+    'StatusKey5': 'Withdrawn',
   };
 
   const getStatusBadgeStyle = (statusKey: string) => {
@@ -53,7 +73,8 @@ function StudentAppliedDrives({ student, drives, applications, eligibilityCriter
       case 'StatusKey1': return 'bg-accent text-accent-foreground'; // Shortlisted
       case 'StatusKey2': return 'bg-secondary text-secondary-foreground'; // Interview Scheduled
       case 'StatusKey4': return 'bg-destructive text-destructive-foreground'; // Rejected
-      default: return 'bg-muted text-muted-foreground'; // Applied
+      case 'StatusKey5': return 'bg-muted text-muted-foreground border border-border'; // Withdrawn
+      default: return 'bg-primary/10 text-primary border border-primary/20'; // Applied
     }
   };
 
@@ -67,17 +88,35 @@ function StudentAppliedDrives({ student, drives, applications, eligibilityCriter
     }
   };
 
+  if (isLoading) {
+    return (
+      <div className="space-y-6">
+        <Skeleton className="h-10 w-64" />
+        <div className="grid gap-4 md:grid-cols-4">
+          {[1, 2, 3, 4].map((i) => (
+            <Skeleton key={i} className="h-28 rounded-xl" />
+          ))}
+        </div>
+        <div className="space-y-4">
+          {[1, 2, 3].map((i) => (
+            <Skeleton key={i} className="h-36 w-full rounded-xl" />
+          ))}
+        </div>
+      </div>
+    );
+  }
+
   // Filter applications
   const filteredApplications = myApplications.filter((app: DriveApplication) => {
     const drive = drives.find((d: PlacementDrive) => d.id === app.placementDrive?.id);
     const query = searchQuery.toLowerCase().trim();
-    
+
     // Status filter
     if (statusFilter !== 'all' && app.statusKey !== statusFilter) return false;
-    
+
     // Search filter
     if (!query) return true;
-    const companyName = (drive?.companyName || '').toLowerCase();
+    const companyName = (drive?.companyName || app.placementDrive?.companyName || '').toLowerCase();
     const jobRole = (drive?.jobRole || '').toLowerCase();
     return companyName.includes(query) || jobRole.includes(query);
   });
@@ -93,14 +132,20 @@ function StudentAppliedDrives({ student, drives, applications, eligibilityCriter
   const totalApplications = myApplications.length;
   const selectedCount = myApplications.filter((a: DriveApplication) => a.statusKey === 'StatusKey3').length;
   const shortlistedCount = myApplications.filter((a: DriveApplication) => a.statusKey === 'StatusKey1' || a.statusKey === 'StatusKey2').length;
-  const pendingCount = myApplications.filter((a: DriveApplication) => a.statusKey === 'StatusKey0').length;
+  const pendingCount = myApplications.filter((a: DriveApplication) => a.statusKey === 'StatusKey0' || !a.statusKey).length;
 
   return (
     <motion.div variants={containerVariants} initial="hidden" animate="show" className="space-y-8">
       <motion.div variants={itemVariants} className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="font-display text-3xl font-bold tracking-tight text-foreground">Applied Drives</h1>
-          <p className="mt-1 text-muted-foreground">Track all your placement applications and their status</p>
+          <p className="mt-1 text-muted-foreground">Track all your placement applications and official statuses in real-time</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Badge variant="outline" className="px-3 py-1.5 gap-2 text-xs font-medium">
+            <Briefcase className="h-3.5 w-3.5 text-primary" />
+            <span>{totalApplications} Active Applications</span>
+          </Badge>
         </div>
       </motion.div>
 
@@ -146,6 +191,7 @@ function StudentAppliedDrives({ student, drives, applications, eligibilityCriter
             <SelectItem value="StatusKey2">Interview Scheduled</SelectItem>
             <SelectItem value="StatusKey3">Selected</SelectItem>
             <SelectItem value="StatusKey4">Rejected</SelectItem>
+            <SelectItem value="StatusKey5">Withdrawn</SelectItem>
           </SelectContent>
         </Select>
       </motion.div>
@@ -158,7 +204,7 @@ function StudentAppliedDrives({ student, drives, applications, eligibilityCriter
               {sortedApplications.map((application: DriveApplication) => {
                 const drive = drives.find((d: PlacementDrive) => d.id === application.placementDrive?.id);
                 const criteria = eligibilityCriteria.find((c: EligibilityCriteria) => c.placementDrive?.id === drive?.id);
-                
+
                 return (
                   <div
                     key={application.id}
@@ -172,10 +218,10 @@ function StudentAppliedDrives({ student, drives, applications, eligibilityCriter
                         </div>
                         <div className="min-w-0 flex-1">
                           <h3 className="font-display text-lg font-semibold text-card-foreground truncate">
-                            {drive?.companyName || 'Unknown Company'}
+                            {drive?.companyName || application.placementDrive?.companyName || 'Campus Recruitment Drive'}
                           </h3>
                           <p className="text-sm font-medium text-primary truncate">
-                            {drive?.jobRole || 'Role not specified'}
+                            {drive?.jobRole || 'Placement Role'}
                           </p>
                           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-muted-foreground">
                             {drive?.packageLPA && (
@@ -204,7 +250,7 @@ function StudentAppliedDrives({ student, drives, applications, eligibilityCriter
                       <div className="flex flex-col items-start gap-3 lg:items-end lg:text-right">
                         <Badge className={cn('gap-1.5 px-3 py-1.5', getStatusBadgeStyle(application.statusKey))}>
                           {getStatusIcon(application.statusKey)}
-                          {statusLabels[application.statusKey] || 'Unknown'}
+                          {statusLabels[application.statusKey] || 'Applied'}
                         </Badge>
                         <div className="text-sm text-muted-foreground">
                           <p>Applied on: <span className="font-medium text-card-foreground">{application.appliedAt ? new Date(application.appliedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : 'Date unknown'}</span></p>
@@ -217,7 +263,7 @@ function StudentAppliedDrives({ student, drives, applications, eligibilityCriter
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-sm">
                         <div>
                           <p className="text-muted-foreground">Drive Status</p>
-                          <p className="font-medium text-card-foreground">{drive?.statusKey ? PlacementDriveStatusKeyToLabel[drive.statusKey] : 'Unknown'}</p>
+                          <p className="font-medium text-card-foreground">{drive?.statusKey ? PlacementDriveStatusKeyToLabel[drive.statusKey] : 'Active'}</p>
                         </div>
                         <div>
                           <p className="text-muted-foreground">Openings</p>
@@ -225,11 +271,11 @@ function StudentAppliedDrives({ student, drives, applications, eligibilityCriter
                         </div>
                         <div>
                           <p className="text-muted-foreground">Min CGPA Required</p>
-                          <p className="font-medium text-card-foreground">{criteria?.minimumCGPA || 'Not specified'}</p>
+                          <p className="font-medium text-card-foreground">{criteria?.minimumCGPA ? criteria.minimumCGPA.toFixed(1) : 'None'}</p>
                         </div>
                         <div>
                           <p className="text-muted-foreground">Application Deadline</p>
-                          <p className="font-medium text-card-foreground">{drive?.applicationDeadline ? new Date(drive.applicationDeadline).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : 'Not specified'}</p>
+                          <p className="font-medium text-card-foreground">{drive?.applicationDeadline ? new Date(drive.applicationDeadline).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : 'Open'}</p>
                         </div>
                       </div>
                     </div>
@@ -239,20 +285,26 @@ function StudentAppliedDrives({ student, drives, applications, eligibilityCriter
 
               {sortedApplications.length === 0 && (
                 <div className="py-16 text-center">
-                  <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-muted">
-                    <FileUser className="h-8 w-8 text-muted-foreground" />
+                  <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-primary/10">
+                    <Briefcase className="h-8 w-8 text-primary" />
                   </div>
                   <p className="text-lg font-medium text-foreground">
-                    {searchQuery || statusFilter !== 'all' ? 'No matching applications found' : 'No applications yet'}
+                    {searchQuery || statusFilter !== 'all' ? 'No matching applications found' : 'No drives applied yet'}
                   </p>
-                  <p className="mt-1 text-sm text-muted-foreground">
-                    {searchQuery || statusFilter !== 'all' ? 'Try adjusting your filters' : 'Start applying to placement drives to see them here'}
+                  <p className="mt-1 text-sm text-muted-foreground max-w-md mx-auto">
+                    {searchQuery || statusFilter !== 'all'
+                      ? 'Try adjusting your search query or status filter to see other applications.'
+                      : 'Explore active campus recruitment drives, verify your academic eligibility and skills match, and submit your application.'}
                   </p>
-                  {(searchQuery || statusFilter !== 'all') && (
+                  {searchQuery || statusFilter !== 'all' ? (
                     <Button variant="outline" className="mt-4" onClick={() => { setSearchQuery(''); setStatusFilter('all'); }}>
                       Clear Filters
                     </Button>
-                  )}
+                  ) : onNavigate ? (
+                    <Button className="mt-5 gap-2" onClick={() => onNavigate('student-drives')}>
+                      <Building2 className="h-4 w-4" /> Explore Placement Drives
+                    </Button>
+                  ) : null}
                 </div>
               )}
             </div>
@@ -275,7 +327,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
-  LayoutDashboard, User, Briefcase, TrendingUp, Bell, Users, BarChart3, Settings, GraduationCap, CheckCircle, AlertTriangle, XCircle, Sparkles, Building2, Calendar, IndianRupee, Code, FileText, Target, Plus, Search, ChevronRight, Award, BookOpen, Lightbulb, ArrowUpRight, Trash2, Upload, FileSearch, Zap, CircleCheck, CircleX, Star, Cpu, LogOut, Shield, ShieldAlert, UserCircle, Lock, Loader2, Phone
+  LayoutDashboard, User, Briefcase, TrendingUp, Bell, Users, BarChart3, Settings, GraduationCap, CheckCircle, AlertTriangle, XCircle, Sparkles, Building2, Calendar, IndianRupee, Code, FileText, Target, Plus, Search, ChevronRight, ChevronDown, ChevronUp, Award, BookOpen, Lightbulb, ArrowUpRight, Trash2, Upload, FileSearch, Zap, CircleCheck, CircleX, CheckCircle2, Star, Cpu, LogOut, Shield, ShieldAlert, UserCircle, Lock, Loader2, Phone
 } from 'lucide-react';
 import { FileUser, MapPin, Mail as MailIcon } from 'lucide-react';
 import { Textarea } from '@/components/ui/textarea';
@@ -283,44 +335,9 @@ import { StudentResumeAnalyzer } from '@/components/resume-analyzer';
 import { AdminManageDrives } from '@/components/admin-manage-drives';
 
 type View = 'student-dashboard' | 'student-profile' | 'student-drives' | 'student-skills' | 'student-resume-analyzer' | 'student-applied-drives' | 'student-notifications' |
-            'admin-dashboard' | 'admin-drives' | 'admin-students' | 'admin-analytics' | 'admin-notifications' | 'admin-settings';
+  'admin-dashboard' | 'admin-drives' | 'admin-students' | 'admin-analytics' | 'admin-notifications' | 'admin-settings';
 
 type UserRole = 'student' | 'admin';
-
-// Resume score storage interface
-interface StoredResumeScore {
-  score: number;
-  fileName: string;
-  targetRole: string;
-  analyzedAt: string;
-}
-
-// Resume analysis score storage key
-const RESUME_SCORE_KEY = 'placement_portal_resume_score';
-
-// Get stored resume score from localStorage
-function getStoredResumeScore(): StoredResumeScore | null {
-  try {
-    const stored = localStorage.getItem(RESUME_SCORE_KEY);
-    if (stored) {
-      return JSON.parse(stored) as StoredResumeScore;
-    }
-  } catch {
-    // Ignore parse errors
-  }
-  return null;
-}
-
-// Save resume score to localStorage
-function saveResumeScore(score: number, fileName: string, targetRole: string) {
-  const data: StoredResumeScore = {
-    score,
-    fileName,
-    targetRole,
-    analyzedAt: new Date().toISOString()
-  };
-  localStorage.setItem(RESUME_SCORE_KEY, JSON.stringify(data));
-}
 
 const containerVariants = {
   hidden: { opacity: 0 },
@@ -364,7 +381,14 @@ function AppSidebar({ role, currentView, onNavigate }: { role: UserRole; current
   return (
     <Sidebar className="border-r border-sidebar-border bg-sidebar">
       <SidebarHeader className="border-b border-sidebar-border px-6 py-5">
-        <button onClick={() => onNavigate(role === 'admin' ? 'admin-dashboard' : 'student-dashboard')} className="flex items-center gap-3">
+        <button
+          type="button"
+          onClick={(e) => {
+            e.preventDefault();
+            onNavigate(role === 'admin' ? 'admin-dashboard' : 'student-dashboard');
+          }}
+          className="flex items-center gap-3"
+        >
           <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary shadow-lg shadow-primary/25">
             <GraduationCap className="h-6 w-6 text-primary-foreground" />
           </div>
@@ -384,7 +408,11 @@ function AppSidebar({ role, currentView, onNavigate }: { role: UserRole; current
                 return (
                   <SidebarMenuItem key={item.view}>
                     <SidebarMenuButton
-                      onClick={() => onNavigate(item.view)}
+                      type="button"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        onNavigate(item.view);
+                      }}
                       className={cn(
                         'w-full justify-start gap-3 rounded-xl px-4 py-3 font-medium transition-all',
                         isActive ? 'bg-primary text-primary-foreground shadow-md shadow-primary/20' : 'text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
@@ -446,16 +474,19 @@ function StudentDashboard({
     if (!student) return { eligible: false, reasons: ['Not logged in'] };
     const reasons: string[] = [];
     const criteria = eligibilityCriteria.find((c: EligibilityCriteria) => c.placementDrive?.id === drive.id);
-    
+
     if (criteria) {
       // Check CGPA
       if (student.cGPA < criteria.minimumCGPA) {
         reasons.push(`CGPA ${student.cGPA} below ${criteria.minimumCGPA}`);
       }
       // Check Department
-      const studentDept = StudentDepartmentKeyToLabel[student.departmentKey];
-      if (criteria.allowedDepartments !== 'All' && !criteria.allowedDepartments.includes(studentDept)) {
-        reasons.push('Department not eligible');
+      const studentDept = StudentDepartmentKeyToLabel[student.departmentKey] || 'Computer Science';
+      if (criteria.allowedDepartments !== 'All') {
+        const allowedList = criteria.allowedDepartments.split(',').map((d: string) => normalizeDepartment(d.trim()));
+        if (!allowedList.includes(studentDept) && !criteria.allowedDepartments.includes(studentDept)) {
+          reasons.push('Department not eligible');
+        }
       }
       // Check Year
       if (criteria.allowedYears && criteria.allowedYears !== 'All') {
@@ -465,7 +496,7 @@ function StudentDashboard({
         }
       }
     }
-    
+
     // Check required mandatory skills
     const requiredSkills = driveRequirements
       .filter((r: DriveRequirement) => r.placementDrive?.id === drive.id && r.isMandatory)
@@ -480,10 +511,10 @@ function StudentDashboard({
         reasons.push(`Missing: ${missingNames.slice(0, 2).join(', ')}${missingNames.length > 2 ? '...' : ''}`);
       }
     }
-    
+
     return { eligible: reasons.length === 0, reasons };
   };
-  
+
   const eligibleDrives = allActive.filter((drive: PlacementDrive) => {
     return checkDriveEligibility(drive).eligible;
   });
@@ -539,6 +570,7 @@ function StudentDashboard({
                             <SelectItem value="Full Stack Developer">Full Stack Developer</SelectItem>
                             <SelectItem value="DevOps Engineer">DevOps Engineer</SelectItem>
                             <SelectItem value="Mobile Developer">Mobile Developer</SelectItem>
+                            <SelectItem value="Cloud Engineer">Cloud Engineer</SelectItem>
                           </SelectContent>
                         </Select>
                       </div>
@@ -559,10 +591,10 @@ function StudentDashboard({
                   </p>
                 </div>
                 <div className="flex flex-col gap-3">
-                  <Button className="gap-2 shadow-lg shadow-primary/20" onClick={() => onNavigate('student-resume-analyzer')}>
+                  <Button type="button" className="gap-2 shadow-lg shadow-primary/20" onClick={(e) => { e.preventDefault(); onNavigate('student-resume-analyzer'); }}>
                     <TrendingUp className="h-4 w-4" /> {hasAnalysis ? 'Re-Analyze Resume' : 'Analyze Resume'}
                   </Button>
-                  <Button variant="outline" className="gap-2" onClick={() => onNavigate('student-profile')}>
+                  <Button type="button" variant="outline" className="gap-2" onClick={(e) => { e.preventDefault(); onNavigate('student-profile'); }}>
                     Update Profile <ChevronRight className="h-4 w-4" />
                   </Button>
                 </div>
@@ -600,7 +632,7 @@ function StudentDashboard({
                 <CardTitle className="text-lg">Upcoming Drives</CardTitle>
                 <CardDescription>Browse placement opportunities</CardDescription>
               </div>
-              <Button variant="ghost" size="sm" onClick={() => onNavigate('student-drives')}>View All</Button>
+              <Button type="button" variant="ghost" size="sm" onClick={(e) => { e.preventDefault(); onNavigate('student-drives'); }}>View All</Button>
             </CardHeader>
             <CardContent>
               <div className="space-y-4">
@@ -678,7 +710,7 @@ function StudentDashboard({
                 <CardTitle className="text-lg">Recent Notifications</CardTitle>
                 <CardDescription>Stay informed about updates</CardDescription>
               </div>
-              <Button variant="ghost" size="sm" onClick={() => onNavigate('student-notifications')}>View All</Button>
+              <Button type="button" variant="ghost" size="sm" onClick={(e) => { e.preventDefault(); onNavigate('student-notifications'); }}>View All</Button>
             </CardHeader>
             <CardContent>
               <div className="space-y-3">
@@ -707,41 +739,65 @@ function StudentProfile({
   studentSkills,
   skills,
   onProfileUpdated,
+  onNavigate,
 }: {
   student: Student | undefined;
   studentSkills: StudentSkill[];
   skills: Skill[];
   onProfileUpdated?: (updated: Student) => void;
+  onNavigate?: (view: View) => void;
 }) {
   const { user } = useAuth();
+  const { fileName, selectedRole, score, hasAnalysis } = useResumeAnalyzer();
   const mySkills = studentSkills.filter((ss: StudentSkill) => ss.student?.id === student?.id);
   const [isAddingSkill, setIsAddingSkill] = useState(false);
   const [selectedSkillId, setSelectedSkillId] = useState('');
   const [selectedProficiency, setSelectedProficiency] = useState<StudentSkillProficiencyKey>('ProficiencyKey1');
   const [isSaving, setIsSaving] = useState(false);
 
-  // Controlled form state for student profile
+  // Controlled form state for student profile (Authoritative academic classification: Department)
   const [name1, setName1] = useState(student?.name1 || '');
   const [rollNumber, setRollNumber] = useState(student?.rollNumber || '');
-  const [cGPA, setCGPA] = useState(student?.cGPA !== undefined ? student.cGPA.toString() : '');
+  const [cGPA, setCGPA] = useState(student?.cGPA !== undefined && student?.cGPA > 0 ? student.cGPA.toString() : '');
   const [phoneNumber, setPhoneNumber] = useState(student?.phoneNumber || '');
   const [departmentKey, setDepartmentKey] = useState<StudentDepartmentKey>(student?.departmentKey || 'DepartmentKey0');
   const [yearKey, setYearKey] = useState<StudentYearKey>(student?.yearKey || 'YearKey3');
 
   const createSkill = useCreateStudentSkill();
+  const updateSkill = useUpdateStudentSkill();
   const deleteSkill = useDeleteStudentSkill();
+  const [editingSkillId, setEditingSkillId] = useState<string | null>(null);
+  const [deletingSkillId, setDeletingSkillId] = useState<string | null>(null);
+  const [isAddingSkillLoading, setIsAddingSkillLoading] = useState(false);
+  const [customSkillName, setCustomSkillName] = useState('');
+  const [isCustomSkill, setIsCustomSkill] = useState(false);
 
   // Sync state whenever student record is updated or refetched from backend
   useEffect(() => {
     if (student) {
       setName1(student.name1 || '');
       setRollNumber(student.rollNumber || '');
-      setCGPA(student.cGPA !== undefined ? student.cGPA.toString() : '');
+      setCGPA(student.cGPA !== undefined && student.cGPA > 0 ? student.cGPA.toString() : '');
       setPhoneNumber(student.phoneNumber || '');
       if (student.departmentKey) setDepartmentKey(student.departmentKey);
       if (student.yearKey) setYearKey(student.yearKey);
     }
   }, [student]);
+
+  // Dynamic Profile Completion calculation based strictly on active required profile fields
+  const calculateProfileCompletion = () => {
+    let completed = 0;
+    if (name1?.trim()) completed += 15;
+    if (rollNumber?.trim()) completed += 15;
+    if (user?.email || student?.email) completed += 15;
+    if (phoneNumber?.trim()) completed += 15;
+    if (cGPA && parseFloat(cGPA) > 0) completed += 15;
+    if (departmentKey) completed += 15;
+    if (yearKey) completed += 10;
+    return Math.min(100, completed);
+  };
+
+  const profileCompletion = calculateProfileCompletion();
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -750,7 +806,7 @@ function StudentProfile({
       toast.error('Full Name is required');
       return;
     }
-    const numCgpa = parseFloat(cGPA);
+    const numCgpa = parseFloat(cGPA) || 0.0;
     if (isNaN(numCgpa) || numCgpa < 0 || numCgpa > 10) {
       toast.error('Please enter a valid CGPA between 0.0 and 10.0');
       return;
@@ -771,7 +827,7 @@ function StudentProfile({
           onProfileUpdated(updated);
         }
       }
-      toast.success('Profile updated successfully!');
+      toast.success('Profile updated successfully in Supabase!');
     } catch (err: any) {
       toast.error(err?.message || 'Failed to update profile. Please try again.');
     } finally {
@@ -783,82 +839,208 @@ function StudentProfile({
   const availableSkills = skills.filter((s: Skill) => !mySkillIds.has(s.id));
 
   const handleAddSkill = async () => {
-    if (!selectedSkillId || !student) return;
-    const skill = skills.find((s: Skill) => s.id === selectedSkillId);
-    if (!skill) return;
+    if (!student) return;
+    const finalSkillName = isCustomSkill ? customSkillName.trim() : (skills.find((s: Skill) => s.id === selectedSkillId)?.name1 || '');
+    if (!finalSkillName) {
+      toast.error('Please select or enter a skill name');
+      return;
+    }
+    const alreadyExists = mySkills.some((s) => s.skill?.name1?.toLowerCase() === finalSkillName.toLowerCase());
+    if (alreadyExists) {
+      toast.error(`Skill "${finalSkillName}" is already in your profile`);
+      return;
+    }
+
+    setIsAddingSkillLoading(true);
     try {
       await createSkill.mutateAsync({
-        studentSkillName: `${student.name1} - ${skill.name1}`,
+        studentSkillName: `${student.name1} - ${finalSkillName}`,
         student: { id: student.id, name1: student.name1 },
-        skill: { id: skill.id, name1: skill.name1 },
+        skill: { id: selectedSkillId || finalSkillName.toLowerCase().replace(/\s+/g, '-'), name1: finalSkillName },
         proficiencyKey: selectedProficiency,
         verified: false,
       });
-      toast.success(`${skill.name1} added to your profile`);
+      toast.success(`${finalSkillName} successfully added to profile!`);
       setIsAddingSkill(false);
       setSelectedSkillId('');
-    } catch (err) {
-      toast.error('Failed to add skill');
+      setCustomSkillName('');
+      setIsCustomSkill(false);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to add skill');
+    } finally {
+      setIsAddingSkillLoading(false);
+    }
+  };
+
+  const handleUpdateProficiency = async (skillId: string, newProf: StudentSkillProficiencyKey) => {
+    setEditingSkillId(skillId);
+    try {
+      await updateSkill.mutateAsync({
+        id: skillId,
+        changedFields: { proficiencyKey: newProf },
+      });
+      toast.success('Skill proficiency updated!');
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to update skill proficiency');
+    } finally {
+      setEditingSkillId(null);
     }
   };
 
   const handleDeleteSkill = async (skillId: string, skillName: string) => {
+    setDeletingSkillId(skillId);
     try {
       await deleteSkill.mutateAsync(skillId);
-      toast.success(`${skillName} removed`);
-    } catch (err) {
-      toast.error('Failed to remove skill');
+      toast.success(`${skillName} removed from profile`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to remove skill');
+    } finally {
+      setDeletingSkillId(null);
     }
   };
 
+  const currentDepartmentLabel = StudentDepartmentKeyToLabel[departmentKey] || 'Computer Science';
+
   return (
     <motion.div variants={containerVariants} initial="hidden" animate="show" className="space-y-8">
-      <motion.div variants={itemVariants}>
-        <h1 className="font-display text-3xl font-bold tracking-tight text-foreground">My Profile</h1>
-        <p className="mt-1 text-muted-foreground">Manage your information and skills</p>
+      {/* 1. Header & Profile Completion Overview */}
+      <motion.div variants={itemVariants} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h1 className="font-display text-3xl font-bold tracking-tight text-foreground">My Profile</h1>
+          <p className="mt-1 text-muted-foreground">Manage your real academic profile, department specialization, and verified skills</p>
+        </div>
+        <div className="flex items-center gap-3">
+          <Badge variant="outline" className="px-3 py-1.5 gap-2 text-xs font-medium">
+            <User className="h-3.5 w-3.5 text-primary" />
+            <span>ID: {user?.id.substring(0, 8).toUpperCase() || 'STU-AUTH'}</span>
+          </Badge>
+          <Badge className={cn(
+            'px-3 py-1.5 text-xs font-medium',
+            profileCompletion >= 80 ? 'bg-emerald-500 text-white dark:bg-emerald-600' : 'bg-primary text-primary-foreground'
+          )}>
+            Profile: {profileCompletion}% Completed
+          </Badge>
+        </div>
       </motion.div>
 
+      {/* 2. Personal & Academic Information Card */}
       <motion.div variants={itemVariants}>
-        <Card>
-          <CardHeader>
-            <CardTitle>Personal Information</CardTitle>
-            <CardDescription>Your details for placement records</CardDescription>
+        <Card className="border border-border bg-card shadow-sm">
+          <CardHeader className="p-5 border-b border-border/60 bg-muted/20">
+            <div className="flex items-center justify-between">
+              <div>
+                <CardTitle className="text-lg font-semibold text-card-foreground">Academic &amp; Personal Details</CardTitle>
+                <CardDescription className="text-xs text-muted-foreground">
+                  Directly synchronized with your authenticated Supabase record
+                </CardDescription>
+              </div>
+              <Badge variant="outline" className="text-xs bg-primary/5 text-primary border-primary/20">
+                {currentDepartmentLabel}
+              </Badge>
+            </div>
           </CardHeader>
-          <CardContent>
+          <CardContent className="p-6">
             <form onSubmit={handleSaveProfile} className="space-y-6">
               <div className="grid gap-6 md:grid-cols-2">
+                {/* Row 1, Col 1: Full Name */}
                 <div className="space-y-2">
-                  <Label htmlFor="profile-name">Full Name <span className="text-destructive">*</span></Label>
+                  <Label htmlFor="profile-name" className="text-sm font-medium text-foreground">
+                    Full Name <span className="text-destructive">*</span>
+                  </Label>
                   <Input
                     id="profile-name"
                     value={name1}
                     onChange={(e) => setName1(e.target.value)}
                     placeholder="Enter your full name"
                     disabled={isSaving}
+                    className="bg-background text-sm"
                   />
                 </div>
+
+                {/* Row 1, Col 2: Registration / Roll Number */}
                 <div className="space-y-2">
-                  <Label htmlFor="profile-roll">Roll Number <span className="text-destructive">*</span></Label>
+                  <Label htmlFor="profile-roll" className="text-sm font-medium text-foreground">
+                    Registration / Roll Number <span className="text-destructive">*</span>
+                  </Label>
                   <Input
                     id="profile-roll"
                     value={rollNumber}
                     onChange={(e) => setRollNumber(e.target.value)}
-                    placeholder="Enter your roll number"
+                    placeholder="e.g. 21CS001"
                     disabled={isSaving}
+                    className="bg-background text-sm"
                   />
                 </div>
+
+                {/* Row 2, Col 1: Email Address */}
                 <div className="space-y-2">
-                  <Label htmlFor="profile-email">Email (Account Locked)</Label>
+                  <Label htmlFor="profile-email" className="text-sm font-medium text-foreground">
+                    Email Address (Supabase Account Locked)
+                  </Label>
                   <Input
                     id="profile-email"
                     type="email"
                     value={user?.email || student?.email || ''}
                     disabled
-                    className="bg-muted/50 cursor-not-allowed"
+                    className="bg-muted/50 cursor-not-allowed text-sm text-muted-foreground"
                   />
                 </div>
+
+                {/* Row 2, Col 2: Phone Number */}
                 <div className="space-y-2">
-                  <Label htmlFor="profile-cgpa">CGPA <span className="text-destructive">*</span></Label>
+                  <Label htmlFor="profile-phone" className="text-sm font-medium text-foreground">
+                    Phone Number
+                  </Label>
+                  <Input
+                    id="profile-phone"
+                    type="tel"
+                    value={phoneNumber}
+                    onChange={(e) => setPhoneNumber(e.target.value)}
+                    placeholder="+91 98765 43210"
+                    disabled={isSaving}
+                    className="bg-background text-sm"
+                  />
+                </div>
+
+                {/* Row 3, Col 1: Department */}
+                <div className="space-y-2">
+                  <Label className="text-sm font-medium text-foreground">Department</Label>
+                  <Select value={departmentKey} onValueChange={(v) => setDepartmentKey(v as StudentDepartmentKey)} disabled={isSaving}>
+                    <SelectTrigger className="bg-background text-sm">
+                      <SelectValue placeholder="Select department" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {Object.entries(StudentDepartmentKeyToLabel).map(([key, label]) => (
+                        <SelectItem key={key} value={key} className="text-sm">
+                          {label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                {/* Row 3, Col 2: Academic Year */}
+                <div className="space-y-2">
+                  <Label className="text-sm font-medium text-foreground">Academic Year</Label>
+                  <Select value={yearKey} onValueChange={(v) => setYearKey(v as StudentYearKey)} disabled={isSaving}>
+                    <SelectTrigger className="bg-background text-sm">
+                      <SelectValue placeholder="Select year" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {Object.entries(StudentYearKeyToLabel).map(([key, label]) => (
+                        <SelectItem key={key} value={key} className="text-sm">
+                          {label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                {/* Row 4: Current CGPA */}
+                <div className="space-y-2">
+                  <Label htmlFor="profile-cgpa" className="text-sm font-medium text-foreground">
+                    Current CGPA <span className="text-destructive">*</span>
+                  </Label>
                   <Input
                     id="profile-cgpa"
                     type="number"
@@ -867,54 +1049,15 @@ function StudentProfile({
                     max="10"
                     value={cGPA}
                     onChange={(e) => setCGPA(e.target.value)}
-                    placeholder="e.g. 8.5"
+                    placeholder="e.g. 8.50"
                     disabled={isSaving}
+                    className="bg-background text-sm"
                   />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="profile-phone">Phone Number</Label>
-                  <Input
-                    id="profile-phone"
-                    type="tel"
-                    value={phoneNumber}
-                    onChange={(e) => setPhoneNumber(e.target.value)}
-                    placeholder="+91 98765 43210"
-                    disabled={isSaving}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label>Department</Label>
-                  <Select value={departmentKey} onValueChange={(v) => setDepartmentKey(v as StudentDepartmentKey)} disabled={isSaving}>
-                    <SelectTrigger className="bg-background">
-                      <SelectValue placeholder="Select department" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="DepartmentKey0">Computer Science</SelectItem>
-                      <SelectItem value="DepartmentKey1">Information Technology</SelectItem>
-                      <SelectItem value="DepartmentKey2">Electronics & Communication</SelectItem>
-                      <SelectItem value="DepartmentKey3">Electrical Engineering</SelectItem>
-                      <SelectItem value="DepartmentKey4">Mechanical Engineering</SelectItem>
-                      <SelectItem value="DepartmentKey5">Civil Engineering</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-2">
-                  <Label>Year</Label>
-                  <Select value={yearKey} onValueChange={(v) => setYearKey(v as StudentYearKey)} disabled={isSaving}>
-                    <SelectTrigger className="bg-background">
-                      <SelectValue placeholder="Select year" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="YearKey0">1st Year</SelectItem>
-                      <SelectItem value="YearKey1">2nd Year</SelectItem>
-                      <SelectItem value="YearKey2">3rd Year</SelectItem>
-                      <SelectItem value="YearKey3">4th Year</SelectItem>
-                    </SelectContent>
-                  </Select>
                 </div>
               </div>
-              <div className="flex justify-end">
-                <Button type="submit" disabled={isSaving} className="gap-2">
+
+              <div className="flex justify-end pt-2">
+                <Button type="submit" disabled={isSaving} className="gap-2 font-medium shadow-sm">
                   {isSaving ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
@@ -930,71 +1073,189 @@ function StudentProfile({
         </Card>
       </motion.div>
 
+      {/* 3. Resume & Placement Readiness Summary Card */}
       <motion.div variants={itemVariants}>
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between">
+        <Card className="border border-border bg-gradient-to-br from-card to-primary/5 shadow-sm">
+          <CardHeader className="p-5 border-b border-border/60 bg-muted/20">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <FileText className="h-4 w-4 text-primary" />
+                <CardTitle className="text-base font-semibold text-foreground">Active Resume &amp; Role Fit</CardTitle>
+              </div>
+              {onNavigate && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => onNavigate('student-resume-analyzer')}
+                  className="h-8 gap-1.5 text-xs text-primary hover:text-primary"
+                >
+                  Go to Resume Analyzer <ChevronRight className="h-3.5 w-3.5" />
+                </Button>
+              )}
+            </div>
+            <CardDescription className="text-xs text-muted-foreground">
+              Evaluated mathematically by PlaceTrack Resume Analyzer for {selectedRole}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="p-6">
+            <div className="grid gap-4 sm:grid-cols-3 items-center">
+              <div className="p-3 rounded-lg border border-border bg-muted/20">
+                <span className="text-xs text-muted-foreground">Uploaded Resume</span>
+                <p className="text-sm font-medium text-foreground truncate mt-0.5">{fileName || 'No resume uploaded'}</p>
+              </div>
+              <div className="p-3 rounded-lg border border-border bg-muted/20">
+                <span className="text-xs text-muted-foreground">Target Job Role</span>
+                <p className="text-sm font-medium text-foreground truncate mt-0.5">{selectedRole}</p>
+              </div>
+              <div className="p-3 rounded-lg border border-border bg-muted/20">
+                <span className="text-xs text-muted-foreground">Role Fit Score</span>
+                <p className={cn('text-sm font-bold mt-0.5', hasAnalysis ? 'text-primary' : 'text-muted-foreground')}>
+                  {hasAnalysis ? `${score}% Readiness` : 'Not analyzed yet'}
+                </p>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      </motion.div>
+
+      {/* 4. Skills Card */}
+      <motion.div variants={itemVariants}>
+        <Card className="border border-border bg-card shadow-sm">
+          <CardHeader className="p-5 border-b border-border/60 bg-muted/20 flex flex-row items-center justify-between">
             <div>
-              <CardTitle>Skills ({mySkills.length})</CardTitle>
-              <CardDescription>Your technical and soft skills with proficiency levels</CardDescription>
+              <CardTitle className="text-base font-semibold text-foreground">Verified &amp; Technical Skills ({mySkills.length})</CardTitle>
+              <CardDescription className="text-xs text-muted-foreground">Your verified skills mapped to placement eligibility</CardDescription>
             </div>
             <Dialog open={isAddingSkill} onOpenChange={setIsAddingSkill}>
               <DialogTrigger asChild>
-                <Button size="sm" className="gap-2"><Plus className="h-4 w-4" /> Add Skill</Button>
+                <Button size="sm" className="gap-2 text-xs font-medium"><Plus className="h-4 w-4" /> Add Skill</Button>
               </DialogTrigger>
               <DialogContent>
                 <DialogHeader>
-                  <DialogTitle>Add New Skill</DialogTitle>
-                  <DialogDescription>Select a skill and your proficiency level</DialogDescription>
+                  <DialogTitle>Add New Profile Skill</DialogTitle>
+                  <DialogDescription>Add a technical skill to your profile to improve placement drive matching</DialogDescription>
                 </DialogHeader>
                 <div className="space-y-4 py-4">
-                  <div className="space-y-2">
-                    <Label>Skill</Label>
-                    <Select value={selectedSkillId} onValueChange={setSelectedSkillId}>
-                      <SelectTrigger><SelectValue placeholder="Select skill" /></SelectTrigger>
-                      <SelectContent>
-                        {availableSkills.map((skill: Skill) => (
-                          <SelectItem key={skill.id} value={skill.id}>{skill.name1} ({SkillCategoryKeyToLabel[skill.categoryKey]})</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                  <div className="flex items-center gap-4 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setIsCustomSkill(false)}
+                      className={cn('pb-1 font-medium transition-colors border-b-2', !isCustomSkill ? 'border-primary text-primary' : 'border-transparent text-muted-foreground')}
+                    >
+                      Select from Catalog
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsCustomSkill(true)}
+                      className={cn('pb-1 font-medium transition-colors border-b-2', isCustomSkill ? 'border-primary text-primary' : 'border-transparent text-muted-foreground')}
+                    >
+                      Enter Custom Skill
+                    </button>
                   </div>
+
+                  {!isCustomSkill ? (
+                    <div className="space-y-2">
+                      <Label className="text-sm">Skill Name</Label>
+                      <Select value={selectedSkillId} onValueChange={setSelectedSkillId}>
+                        <SelectTrigger className="text-sm"><SelectValue placeholder="Select skill from catalog" /></SelectTrigger>
+                        <SelectContent className="max-h-60">
+                          {availableSkills.map((skill: Skill) => (
+                            <SelectItem key={skill.id} value={skill.id} className="text-sm">
+                              {skill.name1} ({SkillCategoryKeyToLabel[skill.categoryKey] || 'General'})
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <Label className="text-sm">Custom Skill Name</Label>
+                      <Input
+                        placeholder="e.g. Next.js, FastAPI, Docker, PySpark..."
+                        value={customSkillName}
+                        onChange={(e) => setCustomSkillName(e.target.value)}
+                        className="text-sm"
+                      />
+                    </div>
+                  )}
+
                   <div className="space-y-2">
-                    <Label>Proficiency</Label>
+                    <Label className="text-sm">Proficiency Level</Label>
                     <Select value={selectedProficiency} onValueChange={(v: string) => setSelectedProficiency(v as StudentSkillProficiencyKey)}>
-                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectTrigger className="text-sm"><SelectValue /></SelectTrigger>
                       <SelectContent>
                         {Object.entries(StudentSkillProficiencyKeyToLabel).map(([key, label]) => (
-                          <SelectItem key={key} value={key}>{label}</SelectItem>
+                          <SelectItem key={key} value={key} className="text-sm">{label}</SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
                   </div>
                 </div>
                 <DialogFooter>
-                  <Button onClick={handleAddSkill}>Add Skill</Button>
+                  <Button variant="outline" onClick={() => setIsAddingSkill(false)} disabled={isAddingSkillLoading}>
+                    Cancel
+                  </Button>
+                  <Button onClick={handleAddSkill} disabled={isAddingSkillLoading} className="gap-2">
+                    {isAddingSkillLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                    Save Skill
+                  </Button>
                 </DialogFooter>
               </DialogContent>
             </Dialog>
           </CardHeader>
-          <CardContent>
+          <CardContent className="p-6">
             <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
               {mySkills.map((ss: StudentSkill) => {
                 const profColor = ss.proficiencyKey === 'ProficiencyKey2' ? 'border-l-primary' : ss.proficiencyKey === 'ProficiencyKey1' ? 'border-l-accent' : 'border-l-secondary';
                 return (
-                  <div key={ss.id} className={cn('rounded-lg border border-border bg-card p-4 border-l-4', profColor)}>
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <p className="font-medium text-card-foreground">{ss.skill?.name1 || 'Unknown'}</p>
-                        <Badge variant="outline" className="mt-1">{StudentSkillProficiencyKeyToLabel[ss.proficiencyKey]}</Badge>
+                  <div key={ss.id} className={cn('rounded-lg border border-border bg-card p-4 border-l-4 shadow-xs transition-all hover:shadow-sm', profColor)}>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <p className="font-semibold text-sm text-card-foreground truncate">{ss.skill?.name1 || 'Technical Skill'}</p>
+                          {ss.verified && <CheckCircle className="h-3.5 w-3.5 text-primary shrink-0" />}
+                        </div>
+                        <div className="mt-2 flex items-center gap-2">
+                          <Select
+                            value={ss.proficiencyKey}
+                            onValueChange={(val) => handleUpdateProficiency(ss.id, val as StudentSkillProficiencyKey)}
+                            disabled={editingSkillId === ss.id}
+                          >
+                            <SelectTrigger className="h-7 text-xs w-32 bg-background border-border">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {Object.entries(StudentSkillProficiencyKeyToLabel).map(([k, label]) => (
+                                <SelectItem key={k} value={k} className="text-xs">{label}</SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                          {editingSkillId === ss.id && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />}
+                        </div>
                       </div>
-                      <Button variant="ghost" size="icon" className="text-destructive hover:text-destructive hover:bg-destructive/10" onClick={() => handleDeleteSkill(ss.id, ss.skill?.name1 || '')}>
-                        <Trash2 className="h-4 w-4" />
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="text-destructive hover:text-destructive hover:bg-destructive/10 h-8 w-8 shrink-0"
+                        disabled={deletingSkillId === ss.id}
+                        onClick={() => handleDeleteSkill(ss.id, ss.skill?.name1 || 'Skill')}
+                      >
+                        {deletingSkillId === ss.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
                       </Button>
                     </div>
                   </div>
                 );
               })}
-              {mySkills.length === 0 && <p className="col-span-full py-8 text-center text-muted-foreground">No skills added yet. Add your first skill!</p>}
+              {mySkills.length === 0 && (
+                <div className="col-span-full py-10 text-center text-sm text-muted-foreground">
+                  <Lightbulb className="h-8 w-8 mx-auto mb-2 text-muted-foreground/50" />
+                  <p className="font-medium text-foreground">No technical skills added yet</p>
+                  <p className="text-xs mt-1 max-w-sm mx-auto">
+                    Add your technical skills and proficiency levels to immediately evaluate your placement drive match scores.
+                  </p>
+                </div>
+              )}
             </div>
           </CardContent>
         </Card>
@@ -1004,7 +1265,16 @@ function StudentProfile({
 }
 
 // Student Drives
-function StudentDrives({ student, drives, studentSkills, skills, eligibilityCriteria, driveRequirements, applications }: {
+function StudentDrives({
+  student,
+  drives,
+  studentSkills,
+  skills,
+  eligibilityCriteria,
+  driveRequirements,
+  applications,
+  latestAnalysis = null,
+}: {
   student: Student | undefined;
   drives: PlacementDrive[];
   studentSkills: StudentSkill[];
@@ -1012,51 +1282,57 @@ function StudentDrives({ student, drives, studentSkills, skills, eligibilityCrit
   eligibilityCriteria: EligibilityCriteria[];
   driveRequirements: DriveRequirement[];
   applications: DriveApplication[];
+  latestAnalysis?: ResumeAnalysisRecord | null;
 }) {
-  const mySkills = studentSkills.filter((ss: StudentSkill) => ss.student?.id === student?.id);
-  const myApplicationIds = new Set(applications.filter((a: DriveApplication) => a.student?.id === student?.id).map((a: DriveApplication) => a.placementDrive?.id));
+  const { user } = useAuth();
+  const studentId = student?.id || user?.id;
+
+  const mySkills = studentSkills.filter(
+    (ss: StudentSkill) => ss.student?.id === studentId || (user && ss.student?.id === user.id)
+  );
+
+  const myApplicationIds = new Set(
+    applications
+      .filter((a: DriveApplication) => a.student?.id === studentId || (user && a.student?.id === user.id))
+      .map((a: DriveApplication) => a.placementDrive?.id)
+  );
+
   const createApplication = useCreateDriveApplication();
   const [selectedDrive, setSelectedDrive] = useState<PlacementDrive | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [eligibilityFilter, setEligibilityFilter] = useState<'all' | 'eligible' | 'not-eligible'>('all');
+  const [applyingDriveId, setApplyingDriveId] = useState<string | null>(null);
 
-  const checkEligibility = (drive: PlacementDrive) => {
-    if (!student) return { eligible: false, reasons: ['Not logged in'] };
-    const reasons: string[] = [];
-    const criteria = eligibilityCriteria.find((c: EligibilityCriteria) => c.placementDrive?.id === drive.id);
-    if (criteria) {
-      if (student.cGPA < criteria.minimumCGPA) reasons.push(`CGPA ${student.cGPA} below ${criteria.minimumCGPA}`);
-      const studentDept = StudentDepartmentKeyToLabel[student.departmentKey];
-      if (criteria.allowedDepartments !== 'All' && !criteria.allowedDepartments.includes(studentDept)) {
-        reasons.push('Department not eligible');
-      }
-      // Check year eligibility
-      if (criteria.allowedYears && criteria.allowedYears !== 'All') {
-        const studentYear = StudentYearKeyToLabel[student.yearKey];
-        if (!criteria.allowedYears.includes(studentYear)) {
-          reasons.push(`${studentYear} not in allowed years (${criteria.allowedYears})`);
-        }
-      }
-    }
-    // Check required skills
-    const requiredSkills = driveRequirements
-      .filter((r: DriveRequirement) => r.placementDrive?.id === drive.id && r.isMandatory)
-      .map((r: DriveRequirement) => r.skill?.id);
-    const mySkillIds = new Set(mySkills.map((ss: StudentSkill) => ss.skill?.id));
-    const missingMandatorySkills = requiredSkills.filter((skillId) => skillId && !mySkillIds.has(skillId));
-    if (missingMandatorySkills.length > 0) {
-      const missingNames = missingMandatorySkills
-        .map((skillId) => skills.find((s: Skill) => s.id === skillId)?.name1)
-        .filter(Boolean);
-      if (missingNames.length > 0) {
-        reasons.push(`Missing required skills: ${missingNames.join(', ')}`);
-      }
-    }
-    return { eligible: reasons.length === 0, reasons };
+  const checkEligibility = (drive: PlacementDrive): EligibilityResult => {
+    return evaluatePlacementEligibility(
+      drive,
+      student,
+      eligibilityCriteria,
+      driveRequirements,
+      studentSkills,
+      skills,
+      latestAnalysis
+    );
   };
 
   const handleApply = async (drive: PlacementDrive) => {
-    if (!student) return;
+    if (!student) {
+      toast.error('Please log in to apply for placement drives');
+      return;
+    }
+
+    const evalResult = checkEligibility(drive);
+    if (!evalResult.isEligible) {
+      toast.error('You do not meet the mandatory criteria for this drive.');
+      return;
+    }
+
+    if (myApplicationIds.has(drive.id)) {
+      toast.info('You have already submitted an application to this drive.');
+      return;
+    }
+
+    setApplyingDriveId(drive.id);
     try {
       await createApplication.mutateAsync({
         applicationName: `${student.name1} - ${drive.companyName}`,
@@ -1065,22 +1341,13 @@ function StudentDrives({ student, drives, studentSkills, skills, eligibilityCrit
         appliedAt: new Date().toISOString(),
         statusKey: 'StatusKey0',
       });
-      toast.success(`Applied to ${drive.companyName}!`);
+      toast.success(`Application successfully submitted to ${drive.companyName}!`);
       setSelectedDrive(null);
-    } catch (err) {
-      toast.error('Failed to apply');
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to submit application. Please try again.');
+    } finally {
+      setApplyingDriveId(null);
     }
-  };
-
-  const getRequiredSkillsForDrive = (driveId: string) => {
-    return driveRequirements
-      .filter((r: DriveRequirement) => r.placementDrive?.id === driveId)
-      .map((r: DriveRequirement) => ({
-        skill: skills.find((s: Skill) => s.id === r.skill?.id),
-        isMandatory: r.isMandatory,
-        minimumProficiency: r.minimumProficiencyKey
-      }))
-      .filter((item) => item.skill);
   };
 
   const activeDrives = drives.filter((d: PlacementDrive) => d.statusKey === 'StatusKey0' || d.statusKey === 'StatusKey1');
@@ -1088,44 +1355,42 @@ function StudentDrives({ student, drives, studentSkills, skills, eligibilityCrit
   // Search and filter functionality
   const filteredDrives = activeDrives.filter((drive: PlacementDrive) => {
     const query = searchQuery.toLowerCase().trim();
-    const { eligible } = checkEligibility(drive);
-    
+    const evalResult = checkEligibility(drive);
+
     // Apply eligibility filter
-    if (eligibilityFilter === 'eligible' && !eligible) return false;
-    if (eligibilityFilter === 'not-eligible' && eligible) return false;
-    
-    // If no search query, return all that pass eligibility filter
+    if (eligibilityFilter === 'eligible' && !evalResult.isEligible) return false;
+    if (eligibilityFilter === 'not-eligible' && evalResult.isEligible) return false;
+
+    // If no search query, return all matching filter
     if (!query) return true;
-    
-    // Search across multiple fields
+
     const companyName = (drive.companyName || '').toLowerCase();
     const jobRole = (drive.jobRole || '').toLowerCase();
     const location = (drive.location || '').toLowerCase();
     const description = (drive.description || '').toLowerCase();
     const packageStr = drive.packageLPA ? `${drive.packageLPA} lpa` : '';
-    
-    // Get required skills for this drive to enable skill-based search
-    const driveSkills = getRequiredSkillsForDrive(drive.id)
-      .map((item) => (item.skill?.name1 || '').toLowerCase())
+
+    const reqSkills = evalResult.matchedRequiredSkills
+      .concat(evalResult.missingRequiredSkills)
+      .map((s) => s.name.toLowerCase())
       .join(' ');
-    
-    // Check if query matches any field
+
     return (
       companyName.includes(query) ||
       jobRole.includes(query) ||
       location.includes(query) ||
       description.includes(query) ||
       packageStr.includes(query) ||
-      driveSkills.includes(query)
+      reqSkills.includes(query)
     );
   });
 
   return (
     <motion.div variants={containerVariants} initial="hidden" animate="show" className="space-y-8">
-      <motion.div variants={itemVariants} className="flex items-center justify-between">
+      <motion.div variants={itemVariants} className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="font-display text-3xl font-bold tracking-tight text-foreground">Placement Drives</h1>
-          <p className="mt-1 text-muted-foreground">Explore opportunities and check your eligibility</p>
+          <p className="mt-1 text-muted-foreground">Explore campus recruitment opportunities and verify your verified eligibility</p>
         </div>
         <div className="flex items-center gap-3">
           <Select value={eligibilityFilter} onValueChange={(v: string) => setEligibilityFilter(v as 'all' | 'eligible' | 'not-eligible')}>
@@ -1170,53 +1435,151 @@ function StudentDrives({ student, drives, studentSkills, skills, eligibilityCrit
       <motion.div variants={itemVariants}>
         <div className="grid gap-4 md:grid-cols-2">
           {filteredDrives.map((drive: PlacementDrive) => {
-            const { eligible, reasons } = checkEligibility(drive);
+            const evalResult = checkEligibility(drive);
             const hasApplied = myApplicationIds.has(drive.id);
+
             return (
-              <Card key={drive.id} className={cn('transition-all hover:shadow-lg overflow-hidden', eligible ? 'border-primary/20' : 'border-destructive/20')}>
+              <Card
+                key={drive.id}
+                className={cn(
+                  'transition-all hover:shadow-lg overflow-hidden border',
+                  evalResult.isEligible ? 'border-primary/30' : 'border-border'
+                )}
+              >
                 <CardContent className="p-6">
+                  {/* Header Row */}
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                     <div className="flex items-start gap-3 min-w-0 flex-1">
-                      <div className={cn('flex h-12 w-12 shrink-0 items-center justify-center rounded-xl', eligible ? 'bg-primary/10' : 'bg-destructive/10')}>
-                        <Building2 className={cn('h-6 w-6', eligible ? 'text-primary' : 'text-destructive')} />
+                      <div className={cn(
+                        'flex h-12 w-12 shrink-0 items-center justify-center rounded-xl',
+                        evalResult.isEligible ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground'
+                      )}>
+                        <Building2 className="h-6 w-6" />
                       </div>
                       <div className="min-w-0 flex-1">
                         <h3 className="font-display text-lg font-semibold text-card-foreground truncate">{drive.companyName}</h3>
                         <p className="text-sm text-muted-foreground truncate">{drive.jobRole}</p>
                       </div>
                     </div>
-                    <Badge className={cn('shrink-0 self-start', eligible ? 'bg-primary text-primary-foreground' : 'bg-destructive text-destructive-foreground')}>
-                      {eligible ? 'Eligible' : 'Not Eligible'}
-                    </Badge>
+                    {hasApplied ? (
+                      <Badge className="bg-emerald-500/15 text-emerald-600 border border-emerald-500/30 font-medium shrink-0 self-start">
+                        <CheckCircle className="h-3.5 w-3.5 mr-1" /> Applied
+                      </Badge>
+                    ) : evalResult.status === 'ELIGIBLE' ? (
+                      <Badge className="bg-primary text-primary-foreground font-medium shrink-0 self-start">
+                        Eligible
+                      </Badge>
+                    ) : evalResult.status === 'NOT_ELIGIBLE' ? (
+                      <Badge variant="outline" className="bg-destructive/10 text-destructive border-destructive/20 font-medium shrink-0 self-start">
+                        Not Eligible
+                      </Badge>
+                    ) : (
+                      <Badge variant="outline" className="bg-amber-500/10 text-amber-600 border-amber-500/30 font-medium shrink-0 self-start">
+                        Profile Incomplete
+                      </Badge>
+                    )}
                   </div>
+
+                  {/* Drive Metadata Details */}
                   <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
-                    <div className="flex items-center gap-2 text-muted-foreground min-w-0"><Calendar className="h-4 w-4 shrink-0" /> <span className="truncate">{drive.driveDate ? new Date(drive.driveDate).toLocaleDateString() : 'TBD'}</span></div>
-                    <div className="flex items-center gap-2 text-muted-foreground min-w-0"><IndianRupee className="h-4 w-4 shrink-0" /> <span className="truncate">{drive.packageLPA ? `${drive.packageLPA} LPA` : 'Not disclosed'}</span></div>
-                    <div className="flex items-center gap-2 text-muted-foreground min-w-0"><Award className="h-4 w-4 shrink-0" /> <span className="truncate">{drive.openings || 0} openings</span></div>
-                    <div className="flex items-center gap-2 text-muted-foreground min-w-0"><FileText className="h-4 w-4 shrink-0" /> <span className="truncate">{drive.location || 'Multiple'}</span></div>
+                    <div className="flex items-center gap-2 text-muted-foreground min-w-0">
+                      <Calendar className="h-4 w-4 shrink-0" />
+                      <span className="truncate">{drive.driveDate ? new Date(drive.driveDate).toLocaleDateString() : 'TBD'}</span>
+                    </div>
+                    <div className="flex items-center gap-2 text-muted-foreground min-w-0">
+                      <IndianRupee className="h-4 w-4 shrink-0" />
+                      <span className="truncate">{drive.packageLPA ? `${drive.packageLPA} LPA` : 'Not disclosed'}</span>
+                    </div>
+                    <div className="flex items-center gap-2 text-muted-foreground min-w-0">
+                      <Award className="h-4 w-4 shrink-0" />
+                      <span className="truncate">{drive.openings || 0} openings</span>
+                    </div>
+                    <div className="flex items-center gap-2 text-muted-foreground min-w-0">
+                      <FileText className="h-4 w-4 shrink-0" />
+                      <span className="truncate">{drive.location || 'Multiple Locations'}</span>
+                    </div>
                   </div>
-                  {!eligible && reasons.length > 0 && (
-                    <div className="mt-4 rounded-lg bg-destructive/5 p-3 overflow-hidden">
-                      <p className="text-xs font-medium text-destructive">Missing Requirements:</p>
-                      <ul className="mt-1 list-inside list-disc text-xs text-destructive/80">
-                        {reasons.slice(0, 3).map((r: string, i: number) => <li key={i} className="truncate">{r}</li>)}
+
+                  {/* Intelligent Skill Match & Suitability bar */}
+                  <div className="mt-4 p-3 rounded-lg border border-border/80 bg-muted/20 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-medium text-foreground flex items-center gap-1.5">
+                        <Sparkles className="h-3.5 w-3.5 text-primary" />
+                        AI-Assisted Skill Match
+                      </span>
+                      <span className={cn(
+                        'font-bold',
+                        evalResult.skillMatchPercentage >= 75 ? 'text-emerald-600 dark:text-emerald-400' :
+                        evalResult.skillMatchPercentage >= 50 ? 'text-primary' : 'text-muted-foreground'
+                      )}>
+                        {evalResult.skillMatchPercentage}% Match
+                      </span>
+                    </div>
+                    <Progress value={evalResult.skillMatchPercentage} className="h-1.5" />
+                    
+                    {/* Skills Breakdown pills */}
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {evalResult.matchedRequiredSkills.slice(0, 3).map((s, idx) => (
+                        <span key={idx} className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20">
+                          <CheckCircle2 className="h-3 w-3" /> {s.name}
+                        </span>
+                      ))}
+                      {evalResult.missingRequiredSkills.slice(0, 2).map((s, idx) => (
+                        <span key={idx} className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-rose-500/10 text-rose-700 dark:text-rose-400 border border-rose-500/20">
+                          <CircleX className="h-3 w-3" /> {s.name} (Req)
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Ineligibility Reasons Callout */}
+                  {!evalResult.isEligible && evalResult.reasons.length > 0 && (
+                    <div className="mt-3 rounded-lg bg-destructive/5 border border-destructive/15 p-3 text-xs">
+                      <p className="font-semibold text-destructive flex items-center gap-1">
+                        <AlertTriangle className="h-3.5 w-3.5" /> Missing Eligibility Criteria:
+                      </p>
+                      <ul className="mt-1 space-y-0.5 list-disc list-inside text-destructive/90">
+                        {evalResult.reasons.slice(0, 2).map((r, i) => (
+                          <li key={i} className="truncate">{r}</li>
+                        ))}
                       </ul>
-                      {reasons.length > 3 && <p className="text-xs text-destructive/60 mt-1">+{reasons.length - 3} more</p>}
                     </div>
                   )}
+
+                  {/* Action Buttons */}
                   <div className="mt-4 flex flex-wrap gap-2">
                     {hasApplied ? (
-                      <Button className="flex-1 min-w-[120px]" disabled><CheckCircle className="mr-2 h-4 w-4" /> Applied</Button>
+                      <Button className="flex-1 min-w-[120px]" disabled variant="outline">
+                        <CheckCircle className="mr-2 h-4 w-4 text-emerald-600" /> Already Applied
+                      </Button>
                     ) : (
-                      <Button className="flex-1 min-w-[120px]" disabled={!eligible} onClick={() => handleApply(drive)}>{eligible ? 'Apply Now' : 'Not Eligible'}</Button>
+                      <Button
+                        className="flex-1 min-w-[120px]"
+                        disabled={!evalResult.isEligible || applyingDriveId === drive.id}
+                        onClick={() => handleApply(drive)}
+                      >
+                        {applyingDriveId === drive.id ? (
+                          <>
+                            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                            Submitting...
+                          </>
+                        ) : evalResult.isEligible ? (
+                          'Apply Now'
+                        ) : (
+                          'Not Eligible'
+                        )}
+                      </Button>
                     )}
-                    <Button variant="outline" className="shrink-0" onClick={() => setSelectedDrive(drive)}>View Details</Button>
+                    <Button variant="outline" className="shrink-0" onClick={() => setSelectedDrive(drive)}>
+                      View Details
+                    </Button>
                   </div>
                 </CardContent>
               </Card>
             );
           })}
         </div>
+
         {filteredDrives.length === 0 && (
           <div className="py-12 text-center">
             <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-muted">
@@ -1237,46 +1600,49 @@ function StudentDrives({ student, drives, studentSkills, skills, eligibilityCrit
         )}
       </motion.div>
 
-      {/* Drive Details Dialog */}
+      {/* Drive Details & Comprehensive Eligibility Dialog */}
       <Dialog open={!!selectedDrive} onOpenChange={(open) => !open && setSelectedDrive(null)}>
         <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto sm:p-7">
           {selectedDrive && (() => {
-            const { eligible, reasons } = checkEligibility(selectedDrive);
+            const evalResult = checkEligibility(selectedDrive);
             const hasApplied = myApplicationIds.has(selectedDrive.id);
-            const requiredSkills = getRequiredSkillsForDrive(selectedDrive.id);
             const criteria = eligibilityCriteria.find((c: EligibilityCriteria) => c.placementDrive?.id === selectedDrive.id);
+
             return (
               <>
                 <DialogHeader className="pr-8">
                   <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
-                    <div className={cn('flex h-14 w-14 shrink-0 items-center justify-center rounded-xl', eligible ? 'bg-primary/10' : 'bg-destructive/10')}>
-                      <Building2 className={cn('h-7 w-7', eligible ? 'text-primary' : 'text-destructive')} />
+                    <div className={cn(
+                      'flex h-14 w-14 shrink-0 items-center justify-center rounded-xl',
+                      evalResult.isEligible ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground'
+                    )}>
+                      <Building2 className="h-7 w-7" />
                     </div>
                     <div className="min-w-0 flex-1">
                       <DialogTitle className="text-xl break-words">{selectedDrive.companyName}</DialogTitle>
-                      <DialogDescription className="text-base break-words">{selectedDrive.jobRole}</DialogDescription>
+                      <DialogDescription className="text-base break-words text-primary font-medium">{selectedDrive.jobRole}</DialogDescription>
                     </div>
-                    <Badge className={cn('shrink-0 self-start', eligible ? 'bg-primary text-primary-foreground' : 'bg-destructive text-destructive-foreground')}>
-                      {eligible ? 'Eligible' : 'Not Eligible'}
+                    <Badge className={cn('shrink-0 self-start', evalResult.isEligible ? 'bg-primary text-primary-foreground' : 'bg-destructive text-destructive-foreground')}>
+                      {evalResult.statusLabel}
                     </Badge>
                   </div>
                 </DialogHeader>
 
                 <div className="space-y-6 py-4">
-                  {/* Job Details */}
+                  {/* Job Overview Grid */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div className="flex items-center gap-3 rounded-lg border border-border bg-card p-3 min-w-0">
                       <IndianRupee className="h-5 w-5 shrink-0 text-primary" />
                       <div className="min-w-0">
-                        <p className="text-xs text-muted-foreground">Package</p>
+                        <p className="text-xs text-muted-foreground">Compensation</p>
                         <p className="font-semibold text-card-foreground truncate">{selectedDrive.packageLPA ? `${selectedDrive.packageLPA} LPA` : 'Not disclosed'}</p>
                       </div>
                     </div>
                     <div className="flex items-center gap-3 rounded-lg border border-border bg-card p-3 min-w-0">
                       <MapPin className="h-5 w-5 shrink-0 text-primary" />
                       <div className="min-w-0">
-                        <p className="text-xs text-muted-foreground">Location</p>
-                        <p className="font-semibold text-card-foreground truncate">{selectedDrive.location || 'Multiple locations'}</p>
+                        <p className="text-xs text-muted-foreground">Work Location</p>
+                        <p className="font-semibold text-card-foreground truncate">{selectedDrive.location || 'Multiple Locations'}</p>
                       </div>
                     </div>
                     <div className="flex items-center gap-3 rounded-lg border border-border bg-card p-3 min-w-0">
@@ -1289,19 +1655,10 @@ function StudentDrives({ student, drives, studentSkills, skills, eligibilityCrit
                     <div className="flex items-center gap-3 rounded-lg border border-border bg-card p-3 min-w-0">
                       <Users className="h-5 w-5 shrink-0 text-primary" />
                       <div className="min-w-0">
-                        <p className="text-xs text-muted-foreground">Openings</p>
-                        <p className="font-semibold text-card-foreground truncate">{selectedDrive.openings || 'Not specified'} positions</p>
+                        <p className="text-xs text-muted-foreground">Open Positions</p>
+                        <p className="font-semibold text-card-foreground truncate">{selectedDrive.openings || 'Not specified'} openings</p>
                       </div>
                     </div>
-                  </div>
-
-                  {/* Application Deadline */}
-                  <div className="rounded-lg border-2 border-primary/30 bg-primary/5 p-4">
-                    <div className="flex items-center gap-2">
-                      <AlertTriangle className="h-5 w-5 text-primary" />
-                      <p className="font-medium text-card-foreground">Application Deadline</p>
-                    </div>
-                    <p className="mt-1 text-lg font-bold text-primary break-words">{selectedDrive.applicationDeadline ? new Date(selectedDrive.applicationDeadline).toLocaleDateString('en-IN', { year: 'numeric', month: 'short', day: 'numeric' }) : 'Not specified'}</p>
                   </div>
 
                   {/* Description */}
@@ -1312,67 +1669,133 @@ function StudentDrives({ student, drives, studentSkills, skills, eligibilityCrit
                     </div>
                   )}
 
-                  {/* Eligibility Criteria */}
-                  {criteria && (
-                    <div>
-                      <h3 className="mb-3 flex items-center gap-2 font-semibold text-card-foreground"><Target className="h-4 w-4 text-primary" /> Eligibility Criteria</h3>
-                      <div className="space-y-2">
-                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card p-3">
-                          <span className="text-sm text-muted-foreground">Minimum CGPA</span>
-                          <Badge variant={student && student.cGPA >= criteria.minimumCGPA ? 'default' : 'destructive'}>
-                            {criteria.minimumCGPA} {student && (student.cGPA >= criteria.minimumCGPA ? <CheckCircle className="ml-1 h-3 w-3" /> : <XCircle className="ml-1 h-3 w-3" />)}
-                          </Badge>
+                  {/* 1. Academic Hard Eligibility Criteria Checklist */}
+                  <div>
+                    <h3 className="mb-3 flex items-center gap-2 font-semibold text-card-foreground">
+                      <Target className="h-4 w-4 text-primary" /> Academic Eligibility Checklist
+                    </h3>
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card p-3 text-sm">
+                        <span className="text-muted-foreground">Minimum CGPA Required</span>
+                        <div className="flex items-center gap-2">
+                          <span className="font-medium text-foreground">
+                            Your CGPA: {student?.cGPA ? student.cGPA.toFixed(2) : '0.00'} / Min: {criteria?.minimumCGPA ? criteria.minimumCGPA.toFixed(2) : 'None'}
+                          </span>
+                          {criteria?.minimumCGPA ? (
+                            student && student.cGPA >= criteria.minimumCGPA ? (
+                              <Badge className="bg-emerald-500/15 text-emerald-600 border border-emerald-500/30">Pass</Badge>
+                            ) : (
+                              <Badge variant="destructive">Below Cutoff</Badge>
+                            )
+                          ) : (
+                            <Badge variant="outline">No Cutoff</Badge>
+                          )}
                         </div>
-                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card p-3">
-                          <span className="text-sm text-muted-foreground">Allowed Departments</span>
-                          <span className="text-sm font-medium text-card-foreground text-right break-words max-w-[60%]">{criteria.allowedDepartments}</span>
-                        </div>
-                        {criteria.allowedYears && (
-                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card p-3">
-                            <span className="text-sm text-muted-foreground">Allowed Years</span>
-                            <span className="text-sm font-medium text-card-foreground">{criteria.allowedYears}</span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card p-3 text-sm">
+                        <span className="text-muted-foreground">Eligible Departments</span>
+                        <span className="font-medium text-foreground text-right">{criteria?.allowedDepartments || 'All Departments'}</span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card p-3 text-sm">
+                        <span className="text-muted-foreground">Eligible Academic Years</span>
+                        <span className="font-medium text-foreground">{criteria?.allowedYears || 'All Years'}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 2. Intelligent Skill Match Matrix */}
+                  <div>
+                    <div className="flex items-center justify-between mb-3">
+                      <h3 className="flex items-center gap-2 font-semibold text-card-foreground">
+                        <Sparkles className="h-4 w-4 text-primary" /> Required &amp; Preferred Skills Match
+                      </h3>
+                      <span className="text-xs font-bold text-primary">
+                        Score: {evalResult.skillMatchPercentage}%
+                      </span>
+                    </div>
+
+                    <div className="space-y-3">
+                      {/* Matched Required Skills */}
+                      {evalResult.matchedRequiredSkills.length > 0 && (
+                        <div>
+                          <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400 mb-1.5 flex items-center gap-1">
+                            <CheckCircle2 className="h-3.5 w-3.5" /> Matched Mandatory Skills:
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {evalResult.matchedRequiredSkills.map((s, idx) => (
+                              <Badge key={idx} variant="outline" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30 gap-1 text-xs">
+                                <CheckCircle className="h-3 w-3" />
+                                {s.name} ({s.studentProficiencyLabel || 'Matched'})
+                              </Badge>
+                            ))}
                           </div>
-                        )}
+                        </div>
+                      )}
+
+                      {/* Missing Required Skills */}
+                      {evalResult.missingRequiredSkills.length > 0 && (
+                        <div>
+                          <p className="text-xs font-medium text-destructive mb-1.5 flex items-center gap-1">
+                            <CircleX className="h-3.5 w-3.5" /> Missing Mandatory Skills:
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {evalResult.missingRequiredSkills.map((s, idx) => (
+                              <Badge key={idx} variant="outline" className="bg-destructive/10 text-destructive border-destructive/30 gap-1 text-xs">
+                                <CircleX className="h-3 w-3" />
+                                {s.name} (Requires {s.minProficiencyLabel})
+                              </Badge>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Matched Preferred Skills */}
+                      {evalResult.matchedPreferredSkills.length > 0 && (
+                        <div>
+                          <p className="text-xs font-medium text-primary mb-1.5">Matched Preferred Skills:</p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {evalResult.matchedPreferredSkills.map((s, idx) => (
+                              <Badge key={idx} variant="outline" className="bg-primary/10 text-primary border-primary/20 text-xs">
+                                {s.name}
+                              </Badge>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 3. Resume Suitability Analysis Callout */}
+                  {evalResult.hasResumeAnalysis && (
+                    <div className="rounded-lg border border-primary/30 bg-primary/5 p-4 text-xs space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-foreground flex items-center gap-1.5">
+                          <FileText className="h-4 w-4 text-primary" />
+                          Resume Analyzer Alignment ({evalResult.resumeFileName || 'Active Resume'})
+                        </span>
+                        <span className="font-bold text-primary">
+                          Readiness: {evalResult.resumeSuitabilityScore}%
+                        </span>
                       </div>
+                      <p className="text-muted-foreground leading-relaxed">
+                        Evaluated for target role: <strong className="text-foreground">{evalResult.resumeTargetRole}</strong>
+                      </p>
+                      {evalResult.recommendations.length > 0 && (
+                        <ul className="list-disc list-inside space-y-1 text-muted-foreground pt-1">
+                          {evalResult.recommendations.slice(0, 2).map((rec, i) => (
+                            <li key={i}>{rec}</li>
+                          ))}
+                        </ul>
+                      )}
                     </div>
                   )}
 
-                  {/* Required Skills */}
-                  {requiredSkills.length > 0 && (
-                    <div>
-                      <h3 className="mb-3 flex items-center gap-2 font-semibold text-card-foreground"><Code className="h-4 w-4 text-primary" /> Required Skills</h3>
-                      <div className="flex flex-wrap gap-2">
-                        {requiredSkills.map((item, i: number) => {
-                          const hasSkill = mySkills.some((ss: StudentSkill) => ss.skill?.id === item.skill?.id);
-                          return (
-                            <Badge
-                              key={i}
-                              variant={hasSkill ? 'default' : 'outline'}
-                              className={cn(
-                                'gap-1',
-                                item.isMandatory && !hasSkill && 'border-destructive text-destructive'
-                              )}
-                            >
-                              {item.skill?.name1}
-                              {item.isMandatory && <span className="text-[10px]">*</span>}
-                              {hasSkill && <CheckCircle className="h-3 w-3" />}
-                            </Badge>
-                          );
-                        })}
-                      </div>
-                      <p className="mt-2 text-xs text-muted-foreground">* Mandatory skills</p>
-                    </div>
-                  )}
-
-                  {/* Not Eligible Reasons */}
-                  {!eligible && reasons.length > 0 && (
-                    <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-4">
-                      <h3 className="mb-2 flex items-center gap-2 font-semibold text-destructive"><AlertTriangle className="h-4 w-4" /> Why you're not eligible</h3>
-                      <ul className="list-inside list-disc space-y-1 text-sm text-destructive/80">
-                        {reasons.map((r: string, i: number) => <li key={i}>{r}</li>)}
-                      </ul>
-                    </div>
-                  )}
+                  {/* Advisory Notice */}
+                  <p className="text-[11px] text-muted-foreground italic border-t border-border pt-3">
+                    Advisory Note: Skill match percentage and AI suitability scores are automated guidance tools to assist your preparation. Official hiring and interview decisions are made exclusively by visiting company recruiters and the university placement committee.
+                  </p>
                 </div>
 
                 <DialogFooter className="mt-6 pt-4 border-t border-border flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-3 sm:gap-4 pr-1 pb-1">
@@ -1380,8 +1803,22 @@ function StudentDrives({ student, drives, studentSkills, skills, eligibilityCrit
                   {hasApplied ? (
                     <Button disabled className="gap-2"><CheckCircle className="h-4 w-4" /> Already Applied</Button>
                   ) : (
-                    <Button disabled={!eligible} onClick={() => handleApply(selectedDrive)} className="gap-2">
-                      {eligible ? <><Zap className="h-4 w-4" /> Apply Now</> : 'Not Eligible'}
+                    <Button
+                      disabled={!evalResult.isEligible || applyingDriveId === selectedDrive.id}
+                      onClick={() => handleApply(selectedDrive)}
+                      className="gap-2"
+                    >
+                      {applyingDriveId === selectedDrive.id ? (
+                        <>
+                          <Loader2 className="h-4 w-4 animate-spin" /> Submitting...
+                        </>
+                      ) : evalResult.isEligible ? (
+                        <>
+                          <Zap className="h-4 w-4" /> Apply Now
+                        </>
+                      ) : (
+                        'Not Eligible'
+                      )}
                     </Button>
                   )}
                 </DialogFooter>
@@ -1416,24 +1853,92 @@ function StudentSkillsAnalysis({
   isAnalysisLoading?: boolean;
   onNavigate?: (view: View) => void;
 }) {
+  const [isDetectedExpanded, setIsDetectedExpanded] = useState(false);
+  const [isGapsExpanded, setIsGapsExpanded] = useState(false);
+
   const hasAnalysis = Boolean(latestAnalysis && latestAnalysis.status === 'completed');
+  const readinessScore = hasAnalysis ? (latestAnalysis?.score || 0) : 0;
+  const readinessStatus = getReadinessStatus(readinessScore, hasAnalysis);
   const extractedSkills = hasAnalysis ? (latestAnalysis?.skills || []) : [];
   const missingSkills = hasAnalysis ? (latestAnalysis?.missing_skills || []) : [];
   const recommendations = hasAnalysis ? (latestAnalysis?.recommendations || []) : [];
   const strengths = hasAnalysis ? (latestAnalysis?.strengths || []) : [];
+  const mySkills = studentSkills.filter((ss: StudentSkill) => ss.student?.id === student?.id);
+
+  // Map missing skills with category, weight, and priority
+  const roleConfig = JOB_ROLE_REQUIREMENTS[selectedTargetRole] || JOB_ROLE_REQUIREMENTS['Software Engineer'];
+  const weightedSkillsMap = new Map<string, { category: string; weight: number }>();
+
+  if (roleConfig?.requiredSkills) {
+    for (const req of roleConfig.requiredSkills) {
+      weightedSkillsMap.set(req.name.toLowerCase().trim(), {
+        category: req.category,
+        weight: req.weight,
+      });
+    }
+  }
+
+  if (latestAnalysis?.analysis_data?.weightedSkills) {
+    for (const ws of latestAnalysis.analysis_data.weightedSkills) {
+      if (ws.name) {
+        weightedSkillsMap.set(ws.name.toLowerCase().trim(), {
+          category: ws.category || 'Technical',
+          weight: ws.weight || 10,
+        });
+      }
+    }
+  }
+
+  const enrichedMissingSkills = missingSkills.map((skillName: string) => {
+    const normalized = skillName.toLowerCase().trim();
+    let matched = weightedSkillsMap.get(normalized);
+    if (!matched) {
+      for (const [key, val] of weightedSkillsMap.entries()) {
+        if (normalized.includes(key) || key.includes(normalized)) {
+          matched = val;
+          break;
+        }
+      }
+    }
+
+    const category = matched?.category || 'Technical';
+    const weight = matched?.weight ?? 10;
+    const priority: 'High' | 'Medium' | 'Low' = weight >= 12 ? 'High' : weight >= 8 ? 'Medium' : 'Low';
+
+    return {
+      name: skillName,
+      category,
+      weight,
+      priority,
+    };
+  });
+
+  const priorityRank = { High: 1, Medium: 2, Low: 3 };
+  enrichedMissingSkills.sort((a, b) => priorityRank[a.priority] - priorityRank[b.priority] || a.name.localeCompare(b.name));
+
+  // Visual balance limits with expandable toggle
+  const DETECTED_LIMIT = 12;
+  const GAPS_LIMIT = 6;
+
+  const displayedDetectedSkills = isDetectedExpanded ? extractedSkills : extractedSkills.slice(0, DETECTED_LIMIT);
+  const displayedMissingSkills = isGapsExpanded ? enrichedMissingSkills : enrichedMissingSkills.slice(0, GAPS_LIMIT);
 
   return (
-    <motion.div variants={containerVariants} initial="hidden" animate="show" className="space-y-8">
+    <motion.div variants={containerVariants} initial="hidden" animate="show" className="space-y-6">
+      {/* A. Page Header */}
       <motion.div variants={itemVariants} className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-3xl font-bold tracking-tight text-foreground">Skill Gap Analysis</h1>
-          <p className="mt-1 text-muted-foreground">AI-evaluated skill gaps and recommendations for {selectedTargetRole}</p>
+          <p className="mt-1 text-sm text-muted-foreground">
+            AI-evaluated skill gaps and recommendations for{' '}
+            <span className="font-medium text-foreground">{selectedTargetRole}</span>
+          </p>
         </div>
         {onSelectTargetRole && (
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 self-start sm:self-auto">
             <span className="text-xs font-medium text-muted-foreground whitespace-nowrap">Target Role:</span>
             <Select value={selectedTargetRole} onValueChange={onSelectTargetRole}>
-              <SelectTrigger className="h-9 w-52 bg-background">
+              <SelectTrigger className="h-9 w-56 bg-background shadow-xs">
                 <SelectValue placeholder="Select role" />
               </SelectTrigger>
               <SelectContent>
@@ -1447,138 +1952,354 @@ function StudentSkillsAnalysis({
                 <SelectItem value="Full Stack Developer">Full Stack Developer</SelectItem>
                 <SelectItem value="DevOps Engineer">DevOps Engineer</SelectItem>
                 <SelectItem value="Mobile Developer">Mobile Developer</SelectItem>
+                <SelectItem value="Cloud Engineer">Cloud Engineer</SelectItem>
               </SelectContent>
             </Select>
           </div>
         )}
       </motion.div>
 
+      {/* B. Skill Overview — KPI Cards */}
       {isAnalysisLoading ? (
-        <div className="grid gap-6 md:grid-cols-3">
-          <Skeleton className="h-28" />
-          <Skeleton className="h-28" />
-          <Skeleton className="h-28" />
+        <div className="grid gap-4 sm:gap-6 grid-cols-1 sm:grid-cols-3">
+          <Skeleton className="h-28 rounded-xl" />
+          <Skeleton className="h-28 rounded-xl" />
+          <Skeleton className="h-28 rounded-xl" />
         </div>
       ) : (
-        <motion.div variants={itemVariants} className="grid gap-6 md:grid-cols-3">
-          <Card className="border-primary/20 bg-gradient-to-br from-card to-primary/5">
-            <CardContent className="p-6">
-              <div className="flex items-center gap-3">
-                <div className="rounded-xl bg-primary/10 p-3"><Code className="h-5 w-5 text-primary" /></div>
-                <div>
-                  <p className="text-3xl font-bold text-primary">{extractedSkills.length}</p>
-                  <p className="text-sm text-muted-foreground">Skills Detected</p>
+        <motion.div variants={itemVariants} className="grid gap-4 sm:gap-6 grid-cols-1 sm:grid-cols-3">
+          {/* Card 1: Skills Detected */}
+          <Card className="h-full border border-border/80 bg-card shadow-xs transition-all hover:shadow-sm">
+            <CardContent className="p-5 sm:p-6 flex flex-col justify-between h-full">
+              <div className="flex items-center justify-between">
+                <div className="rounded-xl bg-primary/10 p-3">
+                  <Code className="h-5 w-5 text-primary" />
                 </div>
+                <Badge variant="outline" className="text-xs font-medium bg-primary/5 text-primary border-primary/20">
+                  Detected
+                </Badge>
+              </div>
+              <div className="mt-4">
+                <p className="font-display text-3xl font-bold tracking-tight text-card-foreground">
+                  {extractedSkills.length}
+                </p>
+                <p className="text-sm font-medium text-card-foreground mt-1">Skills Detected</p>
+                <p className="text-xs text-muted-foreground">Extracted from your resume</p>
               </div>
             </CardContent>
           </Card>
-          <Card className="border-destructive/20 bg-gradient-to-br from-card to-destructive/5">
-            <CardContent className="p-6">
-              <div className="flex items-center gap-3">
-                <div className="rounded-xl bg-destructive/10 p-3"><AlertTriangle className="h-5 w-5 text-destructive" /></div>
-                <div>
-                  <p className="text-3xl font-bold text-destructive">{missingSkills.length}</p>
-                  <p className="text-sm text-muted-foreground">Skill Gaps</p>
+
+          {/* Card 2: Skill Gaps */}
+          <Card className="h-full border border-border/80 bg-card shadow-xs transition-all hover:shadow-sm">
+            <CardContent className="p-5 sm:p-6 flex flex-col justify-between h-full">
+              <div className="flex items-center justify-between">
+                <div className="rounded-xl bg-destructive/10 p-3">
+                  <AlertTriangle className="h-5 w-5 text-destructive" />
                 </div>
+                <Badge variant="outline" className="text-xs font-medium bg-destructive/5 text-destructive border-destructive/20">
+                  Skill Gaps
+                </Badge>
+              </div>
+              <div className="mt-4">
+                <p className="font-display text-3xl font-bold tracking-tight text-destructive">
+                  {missingSkills.length}
+                </p>
+                <p className="text-sm font-medium text-card-foreground mt-1">Skill Gaps</p>
+                <p className="text-xs text-muted-foreground">Requires development for role</p>
               </div>
             </CardContent>
           </Card>
-          <Card className="border-accent/20 bg-gradient-to-br from-card to-accent/5">
-            <CardContent className="p-6">
-              <div className="flex items-center gap-3">
-                <div className="rounded-xl bg-accent/20 p-3"><TrendingUp className="h-5 w-5 text-accent-foreground" /></div>
-                <div>
-                  <p className="text-3xl font-bold text-accent-foreground">{hasAnalysis ? `${latestAnalysis?.score}%` : 'N/A'}</p>
-                  <p className="text-sm text-muted-foreground">Readiness Score</p>
+
+          {/* Card 3: Readiness Score */}
+          <Card className="h-full border border-border/80 bg-card shadow-xs transition-all hover:shadow-sm">
+            <CardContent className="p-5 sm:p-6 flex flex-col justify-between h-full">
+              <div className="flex items-center justify-between">
+                <div className="rounded-xl bg-accent/20 p-3">
+                  <TrendingUp className="h-5 w-5 text-accent-foreground" />
                 </div>
+                <Badge className={cn("text-xs font-medium px-2 py-0.5", readinessStatus.color)}>
+                  {readinessStatus.label}
+                </Badge>
+              </div>
+              <div className="mt-4">
+                <p className="font-display text-3xl font-bold tracking-tight text-card-foreground">
+                  {hasAnalysis ? `${readinessScore}%` : 'N/A'}
+                </p>
+                <p className="text-sm font-medium text-card-foreground mt-1">Readiness Score</p>
+                <p className="text-xs text-muted-foreground">Alignment for {selectedTargetRole}</p>
               </div>
             </CardContent>
           </Card>
         </motion.div>
       )}
 
+      {/* C & D. Main Skill Analysis & Recommendations */}
       {hasAnalysis ? (
-        <div className="grid gap-6 lg:grid-cols-2">
-          <motion.div variants={itemVariants}>
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2"><Code className="h-5 w-5 text-primary" />Detected Skills</CardTitle>
-                <CardDescription>Extracted from your resume for {selectedTargetRole}</CardDescription>
-              </CardHeader>
-              <CardContent>
-                <div className="flex flex-wrap gap-2">
-                  {extractedSkills.map((skillName: string) => (
-                    <Badge key={skillName} className="gap-1 bg-primary/10 text-primary hover:bg-primary/20">
-                      <CircleCheck className="h-3 w-3" /> {skillName}
-                    </Badge>
-                  ))}
-                  {extractedSkills.length === 0 && <p className="text-sm text-muted-foreground">No matching skills detected.</p>}
-                </div>
-              </CardContent>
-            </Card>
-          </motion.div>
-
-          <motion.div variants={itemVariants}>
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2"><AlertTriangle className="h-5 w-5 text-destructive" />Skills to Develop</CardTitle>
-                <CardDescription>Recommended skill focus for {selectedTargetRole}</CardDescription>
-              </CardHeader>
-              <CardContent>
-                <div className="space-y-2">
-                  {missingSkills.map((skillName: string) => (
-                    <div key={skillName} className="flex items-center justify-between rounded-lg bg-muted/50 p-3">
-                      <div className="flex items-center gap-3">
-                        <Star className="h-4 w-4 text-accent-foreground" />
-                        <span className="text-sm font-medium text-foreground">{skillName}</span>
-                      </div>
-                      <Badge className="bg-destructive text-destructive-foreground">High Priority</Badge>
+        <div className="space-y-6">
+          {/* C. Two-Column Skill Analysis */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+            {/* Left Column: Detected Skills */}
+            <motion.div variants={itemVariants} className="w-full">
+              <Card className="border border-border/80 bg-card shadow-xs">
+                <CardHeader className="p-5 pb-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Code className="h-4 w-4 text-primary" />
+                      <CardTitle className="text-base font-semibold text-foreground">Detected Skills</CardTitle>
                     </div>
-                  ))}
-                  {missingSkills.length === 0 && <p className="text-sm text-muted-foreground">No major skill gaps identified!</p>}
+                    <Badge variant="outline" className="text-xs font-medium bg-primary/10 text-primary border-primary/20">
+                      {extractedSkills.length} Detected
+                    </Badge>
+                  </div>
+                  <CardDescription className="text-xs text-muted-foreground">
+                    Skills identified from your resume for the selected role
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="p-5 pt-2">
+                  {extractedSkills.length > 0 ? (
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap gap-2">
+                        {displayedDetectedSkills.map((skillName: string) => (
+                          <div
+                            key={skillName}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-primary/8 text-primary border border-primary/15 hover:bg-primary/12 transition-colors"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5 text-primary shrink-0" />
+                            <span>{skillName}</span>
+                          </div>
+                        ))}
+                      </div>
+                      {extractedSkills.length > DETECTED_LIMIT && (
+                        <div className="pt-1">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setIsDetectedExpanded(!isDetectedExpanded)}
+                            className="h-8 text-xs font-medium text-muted-foreground hover:text-foreground gap-1.5 px-2"
+                          >
+                            {isDetectedExpanded ? (
+                              <>Show Less <ChevronUp className="h-3.5 w-3.5" /></>
+                            ) : (
+                              <>Show All ({extractedSkills.length}) <ChevronDown className="h-3.5 w-3.5" /></>
+                            )}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex flex-col items-center justify-center py-8 text-center">
+                      <div className="rounded-full bg-muted p-3 mb-2 text-muted-foreground">
+                        <Code className="h-5 w-5" />
+                      </div>
+                      <h4 className="text-sm font-semibold text-foreground">No detected skills</h4>
+                      <p className="mt-1 text-xs text-muted-foreground max-w-xs">
+                        No matching technical skills were detected for this role from the resume.
+                      </p>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </motion.div>
+
+            {/* Right Column: Skills to Develop */}
+            <motion.div variants={itemVariants} className="w-full">
+              <Card className="border border-border/80 bg-card shadow-xs">
+                <CardHeader className="p-5 pb-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <AlertTriangle className="h-4 w-4 text-amber-500" />
+                      <CardTitle className="text-base font-semibold text-foreground">Skills to Develop</CardTitle>
+                    </div>
+                    <Badge variant="outline" className="text-xs font-medium bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20">
+                      {enrichedMissingSkills.length} Gaps
+                    </Badge>
+                  </div>
+                  <CardDescription className="text-xs text-muted-foreground">
+                    Recommended skills to improve your role readiness
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="p-5 pt-2">
+                  {enrichedMissingSkills.length > 0 ? (
+                    <div className="space-y-2.5">
+                      {displayedMissingSkills.map((item) => (
+                        <div
+                          key={item.name}
+                          className="flex items-center justify-between p-3 rounded-lg border border-border/80 bg-muted/20 hover:bg-muted/40 transition-colors"
+                        >
+                          <div className="flex items-center gap-2.5 overflow-hidden mr-3">
+                            <Star className="h-4 w-4 text-amber-500 shrink-0" />
+                            <div className="truncate">
+                              <span className="text-sm font-medium text-foreground">{item.name}</span>
+                              {item.category && (
+                                <span className="text-xs text-muted-foreground ml-1.5">
+                                  ({item.category})
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <Badge
+                            variant="outline"
+                            className={cn(
+                              "text-xs font-medium shrink-0 px-2 py-0.5",
+                              item.priority === 'High'
+                                ? "bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-500/20"
+                                : item.priority === 'Medium'
+                                ? "bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20"
+                                : "bg-slate-500/10 text-slate-700 dark:text-slate-400 border-slate-500/20"
+                            )}
+                          >
+                            {item.priority} Priority
+                          </Badge>
+                        </div>
+                      ))}
+                      {enrichedMissingSkills.length > GAPS_LIMIT && (
+                        <div className="pt-1">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setIsGapsExpanded(!isGapsExpanded)}
+                            className="h-8 text-xs font-medium text-muted-foreground hover:text-foreground gap-1.5 px-2"
+                          >
+                            {isGapsExpanded ? (
+                              <>Show Less <ChevronUp className="h-3.5 w-3.5" /></>
+                            ) : (
+                              <>Show All ({enrichedMissingSkills.length}) <ChevronDown className="h-3.5 w-3.5" /></>
+                            )}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex flex-col items-center justify-center py-8 text-center">
+                      <div className="rounded-full bg-emerald-500/10 p-3 mb-2 text-emerald-600 dark:text-emerald-400">
+                        <CheckCircle2 className="h-6 w-6" />
+                      </div>
+                      <h4 className="text-sm font-semibold text-foreground">Great job! No major skill gaps identified.</h4>
+                      <p className="mt-1 text-xs text-muted-foreground max-w-xs">
+                        Your resume demonstrates strong alignment with all primary skills required for {selectedTargetRole}.
+                      </p>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </motion.div>
+          </div>
+
+          {/* D. AI Recommendations & Insights */}
+          <motion.div variants={itemVariants}>
+            <Card className="border border-border/80 bg-card shadow-xs">
+              <CardHeader className="p-5 pb-3">
+                <div className="flex items-center gap-2">
+                  <Lightbulb className="h-4 w-4 text-amber-500" />
+                  <CardTitle className="text-base font-semibold text-foreground">AI Recommendations & Insights</CardTitle>
                 </div>
+                <CardDescription className="text-xs text-muted-foreground">
+                  Actionable feedback tailored to your selected role
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="p-5 pt-2 space-y-4">
+                {recommendations.length > 0 ? (
+                  <div className="space-y-2.5">
+                    {recommendations.map((rec: string, index: number) => (
+                      <div
+                        key={index}
+                        className="flex items-start gap-3 p-3.5 rounded-lg border border-border/60 bg-muted/20 hover:bg-muted/30 transition-colors"
+                      >
+                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary text-xs font-bold mt-0.5">
+                          {index + 1}
+                        </span>
+                        <p className="text-sm text-foreground leading-relaxed">{rec}</p>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-sm text-muted-foreground italic">No specific recommendations generated for this role yet.</p>
+                )}
+
+                {/* Positive Insights / Key Strengths */}
+                {strengths.length > 0 && (
+                  <div className="pt-4 border-t border-border/60 space-y-2.5">
+                    <div className="flex items-center gap-2">
+                      <Sparkles className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                        Key Strengths & Role Alignment
+                      </h4>
+                    </div>
+                    <div className="grid gap-2.5 sm:grid-cols-2">
+                      {strengths.map((str: string, index: number) => (
+                        <div
+                          key={`str-${index}`}
+                          className="flex items-start gap-2.5 p-3 rounded-lg border border-emerald-500/20 bg-emerald-500/5 text-sm text-foreground"
+                        >
+                          <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                          <span className="leading-snug">{str}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </CardContent>
             </Card>
           </motion.div>
 
-          <motion.div variants={itemVariants} className="lg:col-span-2">
-            <Card className="border-2 border-accent/30 bg-gradient-to-br from-card to-accent/5">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2"><Lightbulb className="h-5 w-5 text-accent-foreground" />AI Recommendations & Insights</CardTitle>
-                <CardDescription>Actionable feedback tailored to {selectedTargetRole}</CardDescription>
-              </CardHeader>
-              <CardContent>
-                <ul className="space-y-3">
-                  {recommendations.map((rec: string, index: number) => (
-                    <li key={index} className="flex items-start gap-3">
-                      <div className="mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent text-accent-foreground">
-                        <span className="text-xs font-bold">{index + 1}</span>
-                      </div>
-                      <p className="text-sm text-foreground">{rec}</p>
-                    </li>
-                  ))}
-                  {strengths.map((str: string, index: number) => (
-                    <li key={`str-${index}`} className="flex items-start gap-3">
-                      <div className="mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/20 text-primary">
-                        <CheckCircle className="h-3.5 w-3.5" />
-                      </div>
-                      <p className="text-sm text-foreground">{str}</p>
-                    </li>
-                  ))}
-                </ul>
-              </CardContent>
-            </Card>
-          </motion.div>
+          {/* E. Profile Verified Skills (if student has added skills in profile) */}
+          {mySkills.length > 0 && (
+            <motion.div variants={itemVariants}>
+              <Card className="border border-border/80 bg-card shadow-xs">
+                <CardHeader className="p-5 pb-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <GraduationCap className="h-4 w-4 text-primary" />
+                      <CardTitle className="text-base font-semibold text-foreground">Profile Verified Skills</CardTitle>
+                    </div>
+                    <Badge variant="outline" className="text-xs font-medium">
+                      {mySkills.length} Recorded
+                    </Badge>
+                  </div>
+                  <CardDescription className="text-xs text-muted-foreground">
+                    Skills actively added and verified in your student profile
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="p-5 pt-2">
+                  <div className="flex flex-wrap gap-2">
+                    {mySkills.map((ss: StudentSkill) => {
+                      const profLabel = StudentSkillProficiencyKeyToLabel[ss.proficiencyKey] || 'Intermediate';
+                      return (
+                        <div
+                          key={ss.id}
+                          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-border bg-muted/20 text-xs font-medium text-foreground"
+                        >
+                          <span>{ss.studentSkillName}</span>
+                          <span className="text-[11px] text-muted-foreground font-normal">({profLabel})</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </CardContent>
+              </Card>
+            </motion.div>
+          )}
         </div>
       ) : (
-        <Card className="flex flex-col items-center justify-center p-12 text-center border-2 border-dashed">
-          <FileSearch className="h-12 w-12 text-muted-foreground/50 mb-3" />
-          <h3 className="text-lg font-semibold text-foreground">Not Analyzed Yet for {selectedTargetRole}</h3>
-          <p className="mt-1 max-w-md text-sm text-muted-foreground">
-            Upload your resume and run an AI analysis in the Resume Analyzer to identify skill gaps and recommendations for {selectedTargetRole}.
+        <Card className="flex flex-col items-center justify-center p-12 text-center border-2 border-dashed border-border/80 bg-muted/10 rounded-2xl">
+          <div className="rounded-2xl bg-primary/10 p-4 mb-4 text-primary">
+            <FileSearch className="h-10 w-10" />
+          </div>
+          <h3 className="font-display text-xl font-bold text-foreground">Not Analyzed Yet for {selectedTargetRole}</h3>
+          <p className="mt-2 max-w-md text-sm text-muted-foreground leading-relaxed">
+            Upload your resume and run an AI analysis in the Resume Analyzer to identify skill gaps, readiness score, and personalized recommendations for {selectedTargetRole}.
           </p>
           {onNavigate && (
-            <Button className="mt-6 gap-2" onClick={() => onNavigate('student-resume-analyzer')}>
+            <Button
+              type="button"
+              className="mt-6 gap-2 shadow-xs"
+              onClick={(e) => {
+                e.preventDefault();
+                onNavigate('student-resume-analyzer');
+              }}
+            >
               <TrendingUp className="h-4 w-4" /> Go to Resume Analyzer
             </Button>
           )}
@@ -1627,7 +2348,7 @@ function StudentNotifications({ notifications, student, onNavigate }: { notifica
                     <div className="mt-3 flex items-center justify-between">
                       <p className="text-xs text-muted-foreground">{n.createdAt ? new Date(n.createdAt).toLocaleString() : 'Recently'}</p>
                       {isDriveNotification(n) && (
-                        <Button size="sm" className="gap-2" onClick={() => onNavigate('student-drives')}>
+                        <Button type="button" size="sm" className="gap-2" onClick={(e) => { e.preventDefault(); onNavigate('student-drives'); }}>
                           <Briefcase className="h-3.5 w-3.5" /> Apply Now
                         </Button>
                       )}
@@ -1903,16 +2624,28 @@ function AdminSettings() {
 }
 
 // Login Portal Component with Supabase Authentication
-function LoginPortal({ onLogin: _onLogin }: { onLogin: (role: UserRole, credentials: { email: string; password: string }) => void }) {
-  const { signIn, signUp, resetPassword, isConfigured } = useAuth();
+function LoginPortal({ onLogin }: { onLogin: (role: UserRole) => void }) {
+  const { signIn, signUp, signInWithGoogle, resetPassword, isConfigured, authError, clearAuthError } = useAuth();
   const [selectedRole, setSelectedRole] = useState<UserRole | null>(null);
   const [authMode, setAuthMode] = useState<'login' | 'signup' | 'forgot-password'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+
+  useEffect(() => {
+    if (authError && typeof sessionStorage !== 'undefined') {
+      const pendingRole = sessionStorage.getItem('placetrack_oauth_role');
+      if (pendingRole === 'student' || pendingRole === 'admin') {
+        setSelectedRole(pendingRole);
+        sessionStorage.removeItem('placetrack_oauth_role');
+      }
+    }
+  }, [authError]);
 
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    clearAuthError();
     if (!email) {
       toast.error('Please enter your email address.');
       return;
@@ -1925,7 +2658,10 @@ function LoginPortal({ onLogin: _onLogin }: { onLogin: (role: UserRole, credenti
     setIsSubmitting(true);
     try {
       if (authMode === 'login') {
-        await signIn(email, password);
+        const { error } = await signIn(email, password);
+        if (!error && onLogin) {
+          onLogin(selectedRole || 'student');
+        }
       } else if (authMode === 'signup') {
         await signUp(email, password);
       } else if (authMode === 'forgot-password') {
@@ -1936,7 +2672,33 @@ function LoginPortal({ onLogin: _onLogin }: { onLogin: (role: UserRole, credenti
     }
   };
 
+  const handleGoogleSignIn = async () => {
+    if (isGoogleLoading || isSubmitting) return;
+    clearAuthError();
+    setIsGoogleLoading(true);
+
+    if (typeof sessionStorage !== 'undefined' && selectedRole) {
+      sessionStorage.setItem('placetrack_oauth_role', selectedRole);
+    }
+
+    try {
+      const { error } = await signInWithGoogle();
+      if (error) {
+        if (typeof sessionStorage !== 'undefined') {
+          sessionStorage.removeItem('placetrack_oauth_role');
+        }
+        setIsGoogleLoading(false);
+      }
+    } catch {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.removeItem('placetrack_oauth_role');
+      }
+      setIsGoogleLoading(false);
+    }
+  };
+
   const handleBackToSelection = () => {
+    clearAuthError();
     setSelectedRole(null);
     setAuthMode('login');
     setEmail('');
@@ -2071,12 +2833,27 @@ function LoginPortal({ onLogin: _onLogin }: { onLogin: (role: UserRole, credenti
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-6 p-6">
+                  {authError && (
+                    <div
+                      role="alert"
+                      className="rounded-xl border border-destructive/30 bg-destructive/10 p-3.5 text-sm text-destructive"
+                    >
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                        <span>{authError}</span>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Mode Navigation Tabs */}
                   {authMode !== 'forgot-password' && (
                     <div className="grid grid-cols-2 gap-2 rounded-xl bg-muted/60 p-1 text-center text-sm font-medium">
                       <button
                         type="button"
-                        onClick={() => setAuthMode('login')}
+                        onClick={() => {
+                          clearAuthError();
+                          setAuthMode('login');
+                        }}
                         className={cn(
                           'rounded-lg py-2 transition-all',
                           authMode === 'login' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
@@ -2086,7 +2863,10 @@ function LoginPortal({ onLogin: _onLogin }: { onLogin: (role: UserRole, credenti
                       </button>
                       <button
                         type="button"
-                        onClick={() => setAuthMode('signup')}
+                        onClick={() => {
+                          clearAuthError();
+                          setAuthMode('signup');
+                        }}
                         className={cn(
                           'rounded-lg py-2 transition-all',
                           authMode === 'signup' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
@@ -2148,7 +2928,7 @@ function LoginPortal({ onLogin: _onLogin }: { onLogin: (role: UserRole, credenti
                         type="submit"
                         className="w-full gap-2"
                         size="lg"
-                        disabled={isSubmitting}
+                        disabled={isSubmitting || isGoogleLoading}
                       >
                         {isSubmitting ? (
                           <>
@@ -2162,6 +2942,57 @@ function LoginPortal({ onLogin: _onLogin }: { onLogin: (role: UserRole, credenti
                           </>
                         )}
                       </Button>
+
+                      {authMode !== 'forgot-password' && (
+                        <>
+                          <div className="relative py-1">
+                            <div className="absolute inset-0 flex items-center">
+                              <span className="w-full border-t border-border" />
+                            </div>
+                            <div className="relative flex justify-center text-xs uppercase">
+                              <span className="bg-card px-2 text-muted-foreground">or</span>
+                            </div>
+                          </div>
+
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="lg"
+                            className="w-full gap-2"
+                            disabled={isGoogleLoading || isSubmitting}
+                            onClick={handleGoogleSignIn}
+                          >
+                            {isGoogleLoading ? (
+                              <>
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                                Connecting to Google...
+                              </>
+                            ) : (
+                              <>
+                                <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
+                                  <path
+                                    d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                                    fill="#4285F4"
+                                  />
+                                  <path
+                                    d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                                    fill="#34A853"
+                                  />
+                                  <path
+                                    d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+                                    fill="#FBBC05"
+                                  />
+                                  <path
+                                    d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+                                    fill="#EA4335"
+                                  />
+                                </svg>
+                                Continue with Google
+                              </>
+                            )}
+                          </Button>
+                        </>
+                      )}
 
                       {authMode === 'forgot-password' && (
                         <Button
@@ -2178,6 +3009,7 @@ function LoginPortal({ onLogin: _onLogin }: { onLogin: (role: UserRole, credenti
                         type="button"
                         variant="ghost"
                         className="w-full"
+                        disabled={isGoogleLoading}
                         onClick={handleBackToSelection}
                       >
                         ← Back to Portal Selection
@@ -2234,32 +3066,126 @@ function MainAppContent({ role, onLogout }: { role: UserRole; onLogout: () => vo
   const { data: driveRequirements = [] } = useDriveRequirementList();
   const { data: applications = [] } = useDriveApplicationList();
 
-  const defaultView: View = role === 'admin' ? 'admin-dashboard' : 'student-dashboard';
-  const [currentView, setCurrentView] = useState<View>(defaultView);
-  
+  const viewToPathMap: Record<View, string> = {
+    'student-dashboard': '/dashboard',
+    'student-profile': '/profile',
+    'student-drives': '/drives',
+    'student-skills': '/skills',
+    'student-resume-analyzer': '/resume-analyzer',
+    'student-applied-drives': '/applied-drives',
+    'student-notifications': '/notifications',
+    'admin-dashboard': '/admin/dashboard',
+    'admin-drives': '/admin/drives',
+    'admin-students': '/admin/students',
+    'admin-analytics': '/admin/analytics',
+    'admin-notifications': '/admin/notifications',
+    'admin-settings': '/admin/settings',
+  };
+
+  const pathToViewMap: Record<string, View> = {
+    '/': 'student-dashboard',
+    '/login': 'student-dashboard',
+    '/dashboard': 'student-dashboard',
+    '/profile': 'student-profile',
+    '/drives': 'student-drives',
+    '/skills': 'student-skills',
+    '/resume-analyzer': 'student-resume-analyzer',
+    '/applied-drives': 'student-applied-drives',
+    '/notifications': 'student-notifications',
+    '/admin': 'admin-dashboard',
+    '/admin/dashboard': 'admin-dashboard',
+    '/admin/drives': 'admin-drives',
+    '/admin/students': 'admin-students',
+    '/admin/analytics': 'admin-analytics',
+    '/admin/notifications': 'admin-notifications',
+    '/admin/settings': 'admin-settings',
+  };
+
+  const getInitialView = (userRole: UserRole): View => {
+    if (typeof window !== 'undefined') {
+      const path = window.location.pathname.toLowerCase();
+      if (path === '/login' || path === '/' || path === '') {
+        return userRole === 'admin' ? 'admin-dashboard' : 'student-dashboard';
+      }
+      const mapped = pathToViewMap[path];
+      if (mapped) {
+        if (userRole === 'admin' && mapped.startsWith('admin-')) return mapped;
+        if (userRole === 'student' && mapped.startsWith('student-')) return mapped;
+      }
+    }
+    return userRole === 'admin' ? 'admin-dashboard' : 'student-dashboard';
+  };
+
+  const [currentView, setCurrentView] = useState<View>(() => getInitialView(role));
+
   // Student Profile State
   const [currentStudent, setCurrentStudent] = useState<Student | undefined>(undefined);
   const [isProfileLoading, setIsProfileLoading] = useState(true);
 
-  // Target Role & Score State
-  const [selectedTargetRole, setSelectedTargetRole] = useState<string>('Software Engineer');
-  const [latestAnalysis, setLatestAnalysis] = useState<ResumeAnalysisRecord | null>(null);
-  const [isAnalysisLoading, setIsAnalysisLoading] = useState<boolean>(true);
+  // Target Role & Score State from persistent context
+  const {
+    selectedRole,
+    setTargetRole,
+    analysisResult,
+    fileName,
+    lastAnalyzedAt,
+    isAnalyzing,
+  } = useResumeAnalyzer();
 
-  const fetchLatestAnalysis = async (targetRoleToFetch: string) => {
-    if (!user) {
-      setLatestAnalysis(null);
-      setIsAnalysisLoading(false);
-      return;
+  const latestAnalysisRecord: ResumeAnalysisRecord | null = analysisResult
+    ? {
+      id: '',
+      auth_user_id: user?.id || '',
+      target_role: selectedRole,
+      score: analysisResult.score,
+      skills: analysisResult.matchedSkills,
+      missing_skills: analysisResult.missingSkills,
+      strengths: analysisResult.strengths,
+      weaknesses: analysisResult.weaknesses,
+      recommendations: analysisResult.recommendations,
+      status: 'completed',
+      file_name: fileName,
+      analyzed_at: lastAnalyzedAt || undefined,
+      analysis_data: {
+        weightedSkills: analysisResult.weightedSkills,
+      },
     }
-    setIsAnalysisLoading(true);
-    try {
-      const { record } = await getLatestResumeAnalysis(user.id, targetRoleToFetch);
-      setLatestAnalysis(record);
-    } catch {
-      setLatestAnalysis(null);
-    } finally {
-      setIsAnalysisLoading(false);
+    : null;
+
+  // Synchronize browser history and popstate for smooth SPA transitions
+  useEffect(() => {
+    const handlePopState = (event: PopStateEvent) => {
+      if (event.state?.view) {
+        setCurrentView(event.state.view);
+      } else if (typeof window !== 'undefined') {
+        const path = window.location.pathname.toLowerCase();
+        const mapped = pathToViewMap[path];
+        if (mapped) {
+          setCurrentView(mapped);
+        }
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  // Ensure current browser URL is synchronized with active view
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const currentPath = window.location.pathname.toLowerCase();
+      if (currentPath === '/login' || currentPath === '/' || currentPath === '') {
+        const targetPath = viewToPathMap[currentView] || (role === 'admin' ? '/admin/dashboard' : '/dashboard');
+        window.history.replaceState({ view: currentView }, '', targetPath);
+      }
+    }
+  }, [currentView, role]);
+
+  const handleNavigate = (view: View) => {
+    setCurrentView(view);
+    const targetPath = viewToPathMap[view];
+    if (targetPath && typeof window !== 'undefined' && window.location.pathname !== targetPath) {
+      window.history.pushState({ view }, '', targetPath);
     }
   };
 
@@ -2279,21 +3205,7 @@ function MainAppContent({ role, onLogout }: { role: UserRole; onLogout: () => vo
     }
   }, [user]);
 
-  useEffect(() => {
-    fetchLatestAnalysis(selectedTargetRole);
-  }, [user, selectedTargetRole]);
-
-  const handleResumeScoreUpdate = (score: number, fileName: string, targetRole: string) => {
-    if (user) {
-      fetchLatestAnalysis(targetRole || selectedTargetRole);
-    }
-  };
-
   const isLoading = studentsLoading || drivesLoading || skillsLoading || isProfileLoading;
-
-  const handleNavigate = (view: View) => {
-    setCurrentView(view);
-  };
 
   const renderView = () => {
     if (isLoading) {
@@ -2308,20 +3220,20 @@ function MainAppContent({ role, onLogout }: { role: UserRole; onLogout: () => vo
     }
 
     switch (currentView) {
-      case 'student-dashboard': return <StudentDashboard student={currentStudent} drives={drives} studentSkills={studentSkills} notifications={notifications} skills={skills} eligibilityCriteria={eligibilityCriteria} driveRequirements={driveRequirements} applications={applications} onNavigate={handleNavigate} selectedTargetRole={selectedTargetRole} onSelectTargetRole={setSelectedTargetRole} latestAnalysis={latestAnalysis} isAnalysisLoading={isAnalysisLoading} />;
-      case 'student-profile': return <StudentProfile student={currentStudent} studentSkills={studentSkills} skills={skills} onProfileUpdated={setCurrentStudent} />;
-      case 'student-drives': return <StudentDrives student={currentStudent} drives={drives} studentSkills={studentSkills} skills={skills} eligibilityCriteria={eligibilityCriteria} driveRequirements={driveRequirements} applications={applications} />;
-      case 'student-skills': return <StudentSkillsAnalysis student={currentStudent} studentSkills={studentSkills} skills={skills} driveRequirements={driveRequirements} selectedTargetRole={selectedTargetRole} onSelectTargetRole={setSelectedTargetRole} latestAnalysis={latestAnalysis} isAnalysisLoading={isAnalysisLoading} onNavigate={handleNavigate} />;
+      case 'student-dashboard': return <StudentDashboard student={currentStudent} drives={drives} studentSkills={studentSkills} notifications={notifications} skills={skills} eligibilityCriteria={eligibilityCriteria} driveRequirements={driveRequirements} applications={applications} onNavigate={handleNavigate} selectedTargetRole={selectedRole} onSelectTargetRole={setTargetRole} latestAnalysis={latestAnalysisRecord} isAnalysisLoading={isAnalyzing} />;
+      case 'student-profile': return <StudentProfile student={currentStudent} studentSkills={studentSkills} skills={skills} onProfileUpdated={setCurrentStudent} onNavigate={handleNavigate} />;
+      case 'student-drives': return <StudentDrives student={currentStudent} drives={drives} studentSkills={studentSkills} skills={skills} eligibilityCriteria={eligibilityCriteria} driveRequirements={driveRequirements} applications={applications} latestAnalysis={latestAnalysisRecord} />;
+      case 'student-skills': return <StudentSkillsAnalysis student={currentStudent} studentSkills={studentSkills} skills={skills} driveRequirements={driveRequirements} selectedTargetRole={selectedRole} onSelectTargetRole={setTargetRole} latestAnalysis={latestAnalysisRecord} isAnalysisLoading={isAnalyzing} onNavigate={handleNavigate} />;
       case 'student-notifications': return <StudentNotifications notifications={notifications} student={currentStudent} onNavigate={handleNavigate} />;
-      case 'student-applied-drives': return <StudentAppliedDrives student={currentStudent} drives={drives} applications={applications} eligibilityCriteria={eligibilityCriteria} />;
-      case 'student-resume-analyzer': return <StudentResumeAnalyzer student={currentStudent} drives={drives} onScoreCalculated={handleResumeScoreUpdate} />;
+      case 'student-applied-drives': return <StudentAppliedDrives student={currentStudent} drives={drives} applications={applications} eligibilityCriteria={eligibilityCriteria} isLoading={isLoading} onNavigate={handleNavigate} />;
+      case 'student-resume-analyzer': return <StudentResumeAnalyzer student={currentStudent} drives={drives} />;
       case 'admin-dashboard': return <AdminDashboard students={students} drives={drives} applications={applications} />;
       case 'admin-drives': return <AdminManageDrives drives={drives} skills={skills} eligibilityCriteria={eligibilityCriteria} driveRequirements={driveRequirements} />;
       case 'admin-students': return <AdminStudents students={students} />;
       case 'admin-analytics': return <AdminAnalytics students={students} drives={drives} />;
       case 'admin-notifications': return <AdminNotifications notifications={notifications} />;
       case 'admin-settings': return <AdminSettings />;
-      default: return <StudentDashboard student={currentStudent} drives={drives} studentSkills={studentSkills} notifications={notifications} skills={skills} eligibilityCriteria={eligibilityCriteria} driveRequirements={driveRequirements} applications={applications} onNavigate={handleNavigate} selectedTargetRole={selectedTargetRole} onSelectTargetRole={setSelectedTargetRole} latestAnalysis={latestAnalysis} isAnalysisLoading={isAnalysisLoading} />;
+      default: return <StudentDashboard student={currentStudent} drives={drives} studentSkills={studentSkills} notifications={notifications} skills={skills} eligibilityCriteria={eligibilityCriteria} driveRequirements={driveRequirements} applications={applications} onNavigate={handleNavigate} selectedTargetRole={selectedRole} onSelectTargetRole={setTargetRole} latestAnalysis={latestAnalysisRecord} isAnalysisLoading={isAnalyzing} />;
     }
   };
 
@@ -2337,7 +3249,7 @@ function MainAppContent({ role, onLogout }: { role: UserRole; onLogout: () => vo
                 {role === 'student' ? <UserCircle className="h-3.5 w-3.5" /> : <Shield className="h-3.5 w-3.5" />}
                 {role === 'student' ? 'Student Portal' : 'Admin Portal'}
               </Badge>
-              <Button variant="outline" size="sm" onClick={onLogout} className="gap-2">
+              <Button type="button" variant="outline" size="sm" onClick={(e) => { e.preventDefault(); onLogout(); }} className="gap-2">
                 <LogOut className="h-4 w-4" />
                 Logout
               </Button>
@@ -2362,7 +3274,64 @@ function MainAppContent({ role, onLogout }: { role: UserRole; onLogout: () => vo
 // App Content with Supabase Authentication & Protected Routes
 function AppContent() {
   const { user, loading, signOut } = useAuth();
-  const [userRole, setUserRole] = useState<UserRole>('student');
+  const [userRole, setUserRole] = useState<UserRole>(() => {
+    if (typeof sessionStorage !== 'undefined') {
+      const pendingRole = sessionStorage.getItem('placetrack_oauth_role');
+      if (pendingRole === 'admin' || pendingRole === 'student') {
+        return pendingRole;
+      }
+    }
+    return 'student';
+  });
+  const wasLoggedInRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (user) {
+      let activeRole = userRole;
+      if (typeof sessionStorage !== 'undefined') {
+        const pendingRole = sessionStorage.getItem('placetrack_oauth_role');
+        if (pendingRole === 'admin' || pendingRole === 'student') {
+          activeRole = pendingRole;
+          sessionStorage.removeItem('placetrack_oauth_role');
+          if (pendingRole !== userRole) {
+            setUserRole(pendingRole);
+          }
+        }
+      }
+      if (!wasLoggedInRef.current) {
+        // Transition from logged-out to logged-in: always start at Dashboard
+        wasLoggedInRef.current = true;
+        const targetPath = activeRole === 'admin' ? '/admin/dashboard' : '/dashboard';
+        const targetView = activeRole === 'admin' ? 'admin-dashboard' : 'student-dashboard';
+        if (typeof window !== 'undefined') {
+          const currentPath = window.location.pathname.toLowerCase();
+          if (currentPath === '/login' || currentPath === '' || currentPath === '/') {
+            window.history.replaceState({ view: targetView }, '', targetPath);
+          }
+        }
+      }
+    } else {
+      wasLoggedInRef.current = false;
+    }
+  }, [user, userRole]);
+
+  const handleLogin = (role: UserRole) => {
+    setUserRole(role);
+    const targetPath = role === 'admin' ? '/admin/dashboard' : '/dashboard';
+    const targetView = role === 'admin' ? 'admin-dashboard' : 'student-dashboard';
+    if (typeof window !== 'undefined') {
+      window.history.pushState({ view: targetView }, '', targetPath);
+    }
+  };
+
+  const handleLogout = async () => {
+    await signOut();
+    queryClient.clear(); // Clear all cached queries for security/isolation
+    setUserRole('student');
+    if (typeof window !== 'undefined') {
+      window.history.pushState(null, '', '/login');
+    }
+  };
 
   if (loading) {
     return (
@@ -2375,15 +3344,10 @@ function AppContent() {
     );
   }
 
-  const handleLogout = async () => {
-    await signOut();
-    setUserRole('student');
-  };
-
   return user ? (
     <MainAppContent role={userRole} onLogout={handleLogout} />
   ) : (
-    <LoginPortal onLogin={() => {}} />
+    <LoginPortal onLogin={handleLogin} />
   );
 }
 
@@ -2393,8 +3357,10 @@ function App() {
       <ErrorBoundary resetQueryCache>
         <JotaiProvider>
           <AuthProvider>
-            <AppContent />
-            <Toaster richColors />
+            <ResumeAnalyzerProvider>
+              <AppContent />
+              <Toaster richColors />
+            </ResumeAnalyzerProvider>
           </AuthProvider>
         </JotaiProvider>
       </ErrorBoundary>

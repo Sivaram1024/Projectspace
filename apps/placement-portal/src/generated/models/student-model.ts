@@ -1,12 +1,89 @@
+export const DEPARTMENTS = [
+  'Computer Science',
+  'Data Science',
+  'Artificial Intelligence & Machine Learning',
+  'Cyber Security',
+  'Electrical & Electronics Engineering',
+] as const;
+
+export type Department = (typeof DEPARTMENTS)[number];
+
 export const StudentDepartmentKeyToLabel = {
   'DepartmentKey0': 'Computer Science',
-  'DepartmentKey1': 'Electronics',
-  'DepartmentKey2': 'Mechanical',
-  'DepartmentKey3': 'Civil',
-  'DepartmentKey4': 'Electrical',
-  'DepartmentKey5': 'Information Technology'
+  'DepartmentKey1': 'Data Science',
+  'DepartmentKey2': 'Artificial Intelligence & Machine Learning',
+  'DepartmentKey3': 'Cyber Security',
+  'DepartmentKey4': 'Electrical & Electronics Engineering',
 } as const;
 export type StudentDepartmentKey = keyof typeof StudentDepartmentKeyToLabel;
+
+/**
+ * Normalizes any legacy or inconsistent department / branch name to a canonical Department string.
+ */
+export function normalizeDepartment(raw?: string | null): Department {
+  if (!raw) return 'Computer Science';
+  const clean = raw.trim();
+
+  // 1. Direct canonical match
+  if ((DEPARTMENTS as readonly string[]).includes(clean)) {
+    return clean as Department;
+  }
+
+  // 2. Department key match
+  if (clean === 'DepartmentKey0') return 'Computer Science';
+  if (clean === 'DepartmentKey1') return 'Data Science';
+  if (clean === 'DepartmentKey2') return 'Artificial Intelligence & Machine Learning';
+  if (clean === 'DepartmentKey3') return 'Cyber Security';
+  if (clean === 'DepartmentKey4') return 'Electrical & Electronics Engineering';
+
+  // 3. Electrical & Electronics variants (Electrical Engineering, Electronics Engineering, ECE, EEE, etc.)
+  if (/^(electrical\s*(&|and)?\s*electronics|electrical|electronics|ece|eee)/i.test(clean)) {
+    return 'Electrical & Electronics Engineering';
+  }
+
+  // 4. AI & ML variants (AI/ML, AI ML, Artificial Intelligence, etc.)
+  if (/^(ai\s*[\/&]?\s*ml|aiml|artificial\s*intelligence)/i.test(clean)) {
+    return 'Artificial Intelligence & Machine Learning';
+  }
+
+  // 5. Data Science / Analytics variants
+  if (/^(data\s*science|data\s*analytics|ds)/i.test(clean)) {
+    return 'Data Science';
+  }
+
+  // 6. Cyber Security variants
+  if (/^(cyber\s*security|cybersecurity|cyber|infosec)/i.test(clean)) {
+    return 'Cyber Security';
+  }
+
+  // 7. Computer Science / IT / Software variants
+  if (/^(computer\s*science|cse|cs|software\s*engineering|information\s*technology|it)/i.test(clean)) {
+    return 'Computer Science';
+  }
+
+  return 'Computer Science';
+}
+
+/**
+ * Maps any department label or legacy string to a valid StudentDepartmentKey.
+ */
+export function departmentToKey(dept?: string | null): StudentDepartmentKey {
+  const normalized = normalizeDepartment(dept);
+  switch (normalized) {
+    case 'Computer Science':
+      return 'DepartmentKey0';
+    case 'Data Science':
+      return 'DepartmentKey1';
+    case 'Artificial Intelligence & Machine Learning':
+      return 'DepartmentKey2';
+    case 'Cyber Security':
+      return 'DepartmentKey3';
+    case 'Electrical & Electronics Engineering':
+      return 'DepartmentKey4';
+    default:
+      return 'DepartmentKey0';
+  }
+}
 
 export const StudentRoleKeyToLabel = {
   'RoleKey0': 'Student',
@@ -77,6 +154,18 @@ export interface Student {
    * @displayName Phone Number
    */
   phoneNumber?: string;
+  /**
+   * @displayName Branch / Specialization
+   */
+  branchOrSpecialization?: string;
+  /**
+   * @displayName Section
+   */
+  section?: string;
+  /**
+   * @displayName College / Institution
+   */
+  collegeName?: string;
 }
 
 export const _Student = 'Student' as const;
