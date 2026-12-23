@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { sectionMotion, ScanLine } from '@/components/ui3d/spatial/SpatialPrimitives';
+import { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import { cn } from '@/lib/utils';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -24,21 +25,24 @@ import {
   TrendingUp,
   ChevronDown,
   ChevronUp,
+  History,
+  RotateCcw,
+  Calendar,
 } from 'lucide-react';
 import type { Student } from '@/generated/models/student-model';
 import type { PlacementDrive } from '@/generated/models/placement-drive-model';
 import { useResumeAnalyzer } from '@/context/resume-analyzer-context';
-import { JOB_ROLE_REQUIREMENTS } from '@/lib/resume-analysis-service';
+import { JOB_ROLE_REQUIREMENTS, SUPPORTED_CAREER_ROLES } from '@/lib/resume-analysis-service';
+import { SpotlightCard } from '@/components/ui3d/PremiumComponents';
+import { ReadinessScoreGauge3D } from '@/components/ui3d/DashboardShowcase3D';
+import { ResumeTransformationStage3D, type ResumeStagePhase } from '@/components/ui3d/spatial/SpatialStage';
 
 const containerVariants = {
   hidden: { opacity: 0 },
   show: { opacity: 1, transition: { staggerChildren: 0.06 } },
 } as const;
 
-const itemVariants = {
-  hidden: { opacity: 0, y: 12 },
-  show: { opacity: 1, y: 0, transition: { duration: 0.3, ease: [0.25, 0.46, 0.45, 0.94] } },
-} as const;
+const itemVariants = sectionMotion;
 
 export function StudentResumeAnalyzer({
   student,
@@ -50,43 +54,65 @@ export function StudentResumeAnalyzer({
   onScoreCalculated?: (score: number, fileName: string, targetRole: string) => void;
 }) {
   const {
+    workspaceVersion,
     uploadedResumeId,
     fileName,
     storagePath,
     resumeText,
-    selectedRole,
+    workspaceRole,
+    workspaceHistoryByRole,
+    workspaceActiveRecord,
+    isWorkspaceViewingHistory,
     analysisResult,
+    analyzedFileName,
+    hasNewUnanalyzedResume,
     isAnalyzing,
+    analyzingRole,
     isUploading,
+    analysisError,
     score,
+    lastAnalyzedAt,
     uploadResume,
-    setTargetRole,
+    setWorkspaceTargetRole,
     runAnalysis,
+    selectWorkspaceHistoryRecord,
+    returnToLatestWorkspaceAnalysis,
+    clearAnalysisError,
   } = useResumeAnalyzer();
 
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
 
-  // Handle target role change
-  const handleRoleChange = async (newRole: string) => {
-    await setTargetRole(newRole);
+  // Reset local UI toggles whenever workspace resets (e.g. after logout or account switch)
+  useEffect(() => {
+    setIsPreviewOpen(false);
+    setIsHistoryOpen(false);
+  }, [workspaceVersion]);
+
+  const roleHistory = workspaceRole ? workspaceHistoryByRole[workspaceRole] || [] : [];
+
+  // Handle target role change (configures role for next analysis without triggering AI or loading history)
+  const handleRoleChange = (newRole: string) => {
+    setIsHistoryOpen(false);
+    setWorkspaceTargetRole(newRole);
   };
 
-  // Handle file upload
+  // Handle file upload (does not overwrite or clear saved role analyses)
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     await uploadResume(file, student?.id);
+    e.target.value = '';
   };
 
   // Explicit analysis trigger — only runs when user clicks "Analyze Resume"
   const analyzeResume = async () => {
     await runAnalysis(student?.id);
-    if (onScoreCalculated && score !== null && fileName) {
-      onScoreCalculated(score, fileName, selectedRole);
+    if (onScoreCalculated && score !== null && fileName && workspaceRole) {
+      onScoreCalculated(score, fileName, workspaceRole);
     }
   };
 
-  // Score interpretation category based strictly on calculated score
   const getScoreMatchLabel = (scoreVal: number) => {
     if (scoreVal >= 90) return 'Excellent Match';
     if (scoreVal >= 75) return 'Strong Match';
@@ -122,6 +148,7 @@ export function StudentResumeAnalyzer({
 
   const displayMatchedSkills = analysisResult?.weightedSkills || [];
   const matchedSkillsList = displayMatchedSkills.filter((s) => s.status === 'matched');
+  const partialSkillsCount = displayMatchedSkills.filter((s) => s.status === 'partial').length;
   const matchedCount = matchedSkillsList.length;
   const totalCount = displayMatchedSkills.length;
   const matchedWeight = matchedSkillsList.reduce((sum, s) => sum + s.weight, 0);
@@ -142,7 +169,7 @@ export function StudentResumeAnalyzer({
       ? analysisResult.recommendations
       : analysisResult?.weaknesses && analysisResult.weaknesses.length > 0
       ? analysisResult.weaknesses
-      : [`Focus on learning missing core skills for ${selectedRole}.`];
+      : [`Focus on learning missing core skills for ${workspaceRole || 'your target role'}.`];
 
   const extractedSkills = (analysisResult?.matchedSkills || []).map((s) => ({
     name: s,
@@ -151,13 +178,13 @@ export function StudentResumeAnalyzer({
 
   return (
     <motion.div variants={containerVariants} initial="hidden" animate="show" className="space-y-8">
-      {/* 1. Header (Standardized with PlaceTrack pages) */}
+      {/* 1. Header */}
       <motion.div variants={itemVariants} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h1 className="font-display text-3xl font-bold tracking-tight text-foreground">Resume Analyzer</h1>
           <p className="mt-1 text-muted-foreground">AI-powered role-fit and skill-gap analysis</p>
         </div>
-        <div className="flex items-center gap-2 self-start sm:self-auto">
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
           <Badge variant="outline" className="gap-1.5 px-3 py-1 bg-primary/5 text-primary border-primary/20 text-xs font-medium">
             <Cpu className="h-3.5 w-3.5" />
             AI Role Fit Analysis
@@ -165,16 +192,18 @@ export function StudentResumeAnalyzer({
         </div>
       </motion.div>
 
-      {/* 2. SECTION 1 — ANALYZER CONTROL PANEL (Unified 2-Column Card with Standardized Typography) */}
+      {/* 2. SECTION 1 — ANALYZER CONTROL PANEL */}
       <motion.div variants={itemVariants}>
-        <Card className="overflow-hidden border border-border bg-card shadow-sm">
-          <CardHeader className="p-5 border-b border-border/60 bg-muted/20">
+        <Card className="pt-3d-card overflow-hidden rounded-2xl">
+          <CardHeader className="p-5 border-b border-border/60 bg-gradient-to-r from-[#191D25] via-[#151920] to-[#191D25]">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-primary" />
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg pt-gradient-primary shadow-sm">
+                  <Sparkles className="h-4 w-4" />
+                </div>
                 <CardTitle className="text-lg font-semibold text-card-foreground">Analyzer Control Panel</CardTitle>
               </div>
-              <span className="text-xs text-muted-foreground hidden sm:inline-block">Configure resume & target role</span>
+              <span className="text-xs text-muted-foreground hidden sm:inline-block">Configure resume &amp; target role</span>
             </div>
           </CardHeader>
           <CardContent className="p-6">
@@ -190,12 +219,13 @@ export function StudentResumeAnalyzer({
                     <span className="text-xs text-muted-foreground">PDF, DOCX, DOC (max 10MB)</span>
                   </div>
 
-                  <div className="flex flex-1 min-h-[145px] sm:min-h-[160px] flex-col items-center justify-center rounded-lg border-2 border-dashed border-border bg-muted/10 p-5 transition-colors hover:border-primary/50 hover:bg-muted/20">
+                  <div className="sp-dropzone relative flex flex-1 min-h-[145px] sm:min-h-[160px] flex-col items-center justify-center rounded-lg border-2 border-dashed border-border bg-muted/10 p-5 transition-colors hover:border-primary/50 hover:bg-muted/20">
+                    <ScanLine active={isUploading || isAnalyzing} />
                     <input
                       type="file"
                       accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                       onChange={handleFileUpload}
-                      className="hidden"
+                      className="sr-only"
                       id="resume-upload"
                     />
                     {isUploading ? (
@@ -220,10 +250,10 @@ export function StudentResumeAnalyzer({
                 </div>
 
                 {fileName && (
-                  <div className="flex items-center gap-2 rounded-md bg-muted/40 px-3 py-2 border border-border">
+                  <div className="flex flex-wrap items-center gap-2 rounded-md bg-muted/40 px-3 py-2 border border-border">
                     <FileText className="h-4 w-4 text-primary shrink-0" />
                     <span className="text-xs font-medium text-foreground truncate max-w-[200px] sm:max-w-[260px]">
-                      {fileName}
+                      Selected: {fileName}
                     </span>
                     <Badge
                       variant="outline"
@@ -244,29 +274,32 @@ export function StudentResumeAnalyzer({
                       <Target className="h-4 w-4 text-primary" />
                       Select Target Role
                     </label>
-                    <span className="text-xs text-muted-foreground">11 supported roles</span>
+                    <span className="text-xs text-muted-foreground">{SUPPORTED_CAREER_ROLES.length} supported roles</span>
                   </div>
 
-                  <Select value={selectedRole} onValueChange={handleRoleChange}>
+                  <Select value={workspaceRole} onValueChange={handleRoleChange}>
                     <SelectTrigger className="h-10 w-full bg-background text-sm">
                       <SelectValue placeholder="Select target role" />
                     </SelectTrigger>
                     <SelectContent>
-                      {Object.entries(JOB_ROLE_REQUIREMENTS).map(([key, role]) => (
-                        <SelectItem key={key} value={key} className="text-sm">
-                          {role.title}
-                        </SelectItem>
-                      ))}
+                      {SUPPORTED_CAREER_ROLES.map((roleKey) => {
+                        const role = JOB_ROLE_REQUIREMENTS[roleKey];
+                        return (
+                          <SelectItem key={roleKey} value={roleKey} className="text-sm">
+                            {role.title}
+                          </SelectItem>
+                        );
+                      })}
                     </SelectContent>
                   </Select>
 
-                  {selectedRole && (
+                  {workspaceRole && (
                     <div className="rounded-md bg-muted/30 p-3 space-y-2 border border-border/50">
                       <p className="text-xs text-muted-foreground leading-relaxed">
-                        {JOB_ROLE_REQUIREMENTS[selectedRole]?.description}
+                        {JOB_ROLE_REQUIREMENTS[workspaceRole]?.description}
                       </p>
                       <div className="flex flex-wrap gap-1.5 pt-0.5">
-                        {JOB_ROLE_REQUIREMENTS[selectedRole]?.requiredSkills.map(
+                        {JOB_ROLE_REQUIREMENTS[workspaceRole]?.requiredSkills.map(
                           (skill: { name: string; weight: number; category: string }) => (
                             <Badge
                               key={skill.name}
@@ -288,14 +321,14 @@ export function StudentResumeAnalyzer({
                     e.preventDefault();
                     analyzeResume();
                   }}
-                  disabled={!uploadedResumeId || !resumeText || !selectedRole || isAnalyzing}
-                  className="w-full gap-2 font-medium shadow-sm mt-2"
+                  disabled={!uploadedResumeId || !resumeText || !workspaceRole || isAnalyzing}
+                  className="w-full gap-2 font-semibold pt-gradient-primary border-0 shadow-md hover:shadow-lg mt-2 transition-all"
                   size="default"
                 >
                   {isAnalyzing ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
-                      Analyzing Resume...
+                      Analyzing {analyzingRole || workspaceRole}...
                     </>
                   ) : (
                     <>
@@ -310,49 +343,171 @@ export function StudentResumeAnalyzer({
         </Card>
       </motion.div>
 
-      {/* 3. Conditional: BEFORE ANALYSIS STATE vs ANALYSIS RESULTS */}
-      {!analysisResult ? (
-        /* BEFORE ANALYSIS STATE (Standardized empty state) */
+      {/* Error banner when latest analysis attempt failed (Scenario G — preserves saved analysis below) */}
+      {analysisError && (
+        <div
+          role="alert"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">Analysis failed</p>
+              <p className="text-xs text-destructive/90">{analysisError}</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button type="button" size="sm" variant="outline" onClick={clearAnalysisError}>
+              Dismiss
+            </Button>
+            {uploadedResumeId && resumeText && (
+              <Button type="button" size="sm" onClick={analyzeResume} disabled={isAnalyzing}>
+                Retry Analysis
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Notice when newly selected/uploaded resume differs from the saved role analysis resume (Scenario F) */}
+      {hasNewUnanalyzedResume && analysisResult && !isWorkspaceViewingHistory && (
+        <div
+          role="status"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs sm:text-sm text-amber-800 dark:text-amber-300"
+        >
+          <div className="flex items-start gap-2.5">
+            <FileText className="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+            <span>
+              Showing your previous analysis for this role (from{' '}
+              <strong className="font-semibold">{analyzedFileName || 'previous resume'}</strong>). Click{' '}
+              <strong className="font-semibold">Analyze Resume</strong> to update the results using your newly selected resume ({fileName}).
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Historical snapshot notice when inspecting an earlier run from this session */}
+      {isWorkspaceViewingHistory && workspaceActiveRecord && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/5 px-4 py-3 text-xs sm:text-sm">
+          <div className="flex items-center gap-2 text-foreground">
+            <History className="h-4 w-4 text-primary shrink-0" />
+            <span>
+              <strong className="font-semibold">Viewing Previous Analysis</strong> from{' '}
+              {workspaceActiveRecord.file_name || 'Saved Resume'} (
+              {lastAnalyzedAt ? new Date(lastAnalyzedAt).toLocaleString() : 'Previous run'})
+            </span>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="gap-1.5 shrink-0"
+            onClick={returnToLatestWorkspaceAnalysis}
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Return to Latest Analysis
+          </Button>
+        </div>
+      )}
+
+      {/* 3. Conditional: ANALYZING ANIMATION vs BEFORE ANALYSIS 3D WORKSPACE vs ANALYSIS RESULTS */}
+      {isAnalyzing ? (
         <motion.div variants={itemVariants}>
-          <Card className="flex min-h-[220px] flex-col items-center justify-center border border-dashed border-border bg-muted/10 p-8 text-center rounded-lg shadow-sm">
-            <div className="rounded-full bg-primary/10 p-3">
-              <FileSearch className="h-6 w-6 text-primary" />
-            </div>
-            <h3 className="mt-3 font-display text-lg font-semibold text-foreground">
-              {uploadedResumeId ? 'Ready for Analysis' : 'No Analysis Yet'}
-            </h3>
-            <p className="mt-1 max-w-md text-sm text-muted-foreground leading-relaxed">
-              {uploadedResumeId
-                ? `Your resume "${fileName}" is uploaded. Target role is set to ${selectedRole}. Click "Analyze Resume" above to evaluate your placement readiness score and identify key skill gaps.`
-                : `Upload your resume, select a target role, and click "Analyze Resume" to calculate your role-fit score.`}
-            </p>
-            <div className="mt-4 flex items-center gap-1.5 text-xs text-muted-foreground bg-background px-3 py-1.5 rounded-full border border-border/60">
-              <TrendingUp className="h-3.5 w-3.5 text-primary" />
-              <span>Scores are mathematically weighted based on matched requirements • Zero false positives</span>
-            </div>
+          <Card className="pt-3d-card overflow-hidden rounded-2xl border-white/15">
+            <CardContent className="p-6 sm:p-8 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+              <div className="lg:col-span-6 h-60 sm:h-72">
+                <ResumeTransformationStage3D
+                  phase="analyzing"
+                  fileName={fileName}
+                  targetRole={analyzingRole || workspaceRole}
+                  className="w-full h-full"
+                />
+              </div>
+              <div className="lg:col-span-6 space-y-4 w-full text-center lg:text-left">
+                <div className="inline-flex items-center gap-2 rounded-full bg-[#191D25] px-3 py-1 text-xs font-semibold text-[#FFE1A4] border border-[#F0C671]/35">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#F0C671]" />
+                  Evaluating Resume for {analyzingRole || workspaceRole}
+                </div>
+                <h3 className="font-display text-xl font-bold text-foreground">
+                  Running AI Skill Extraction &amp; Weighted Role Matching
+                </h3>
+                <div className="grid grid-cols-2 gap-2.5 text-xs">
+                  {['Document Parsing', 'Skill Identification', 'Role Matching', 'Recommendations'].map((stage) => (
+                    <div
+                      key={stage}
+                      className="rounded-xl border border-[#F3F5F8]/12 bg-[#090B0F] px-3 py-2 font-medium text-[#F3F5F8] flex items-center justify-center lg:justify-start gap-1.5"
+                    >
+                      <span className="h-2 w-2 rounded-full bg-[#F0C671] animate-pulse" />
+                      {stage}
+                    </div>
+                  ))}
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-[#191D25]">
+                  <div className="h-full w-1/2 rounded-full pt-gradient-cyan animate-pulse" />
+                </div>
+              </div>
+            </CardContent>
           </Card>
+        </motion.div>
+      ) : !analysisResult ? (
+        /* BEFORE ANALYSIS STATE for current workspace */
+        <motion.div variants={itemVariants}>
+          <SpotlightCard className="overflow-hidden border border-white/14">
+            <div className="p-6 sm:p-8 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+              <div className="lg:col-span-5 h-60 sm:h-68">
+                <ResumeTransformationStage3D
+                  phase={(uploadedResumeId ? 'uploaded' : 'idle') as ResumeStagePhase}
+                  fileName={fileName}
+                  targetRole={workspaceRole}
+                  className="w-full h-full"
+                />
+              </div>
+              <div className="lg:col-span-7 flex flex-col items-start text-left space-y-3">
+                <Badge className="bg-[#191D25] text-[#FFE1A4] border border-[#F0C671]/35 gap-1.5">
+                  <FileSearch className="h-3.5 w-3.5 text-[#F0C671]" />
+                  AI Document Intelligence
+                </Badge>
+                <h3 className="font-display text-xl sm:text-2xl font-bold text-foreground">
+                  {uploadedResumeId && workspaceRole
+                    ? `Ready for Analysis — ${workspaceRole}`
+                    : uploadedResumeId
+                    ? 'Select a Target Role'
+                    : workspaceRole
+                    ? `Ready for Analysis — ${workspaceRole}`
+                    : 'Start a New Resume Analysis'}
+                </h3>
+                <p className="max-w-xl text-sm text-muted-foreground leading-relaxed">
+                  {uploadedResumeId && workspaceRole
+                    ? `Your resume "${fileName}" is selected. Target role is set to ${workspaceRole}. Click "Analyze Resume" above to evaluate your placement readiness score and identify key skill gaps.`
+                    : uploadedResumeId
+                    ? `Your resume "${fileName}" is uploaded. Select a target career role above and click "Analyze Resume" to evaluate your placement readiness score.`
+                    : workspaceRole
+                    ? `Target role is set to ${workspaceRole}. Upload a resume document and click "Analyze Resume" above to evaluate your role-fit score and skill gaps.`
+                    : 'Upload your resume, select a target career role, and click "Analyze Resume" to evaluate your placement readiness score, skill gaps, and personalized recommendations.'}
+                </p>
+                <div className="pt-1 flex items-center gap-1.5 text-xs text-muted-foreground bg-[#090B0F] px-3 py-1.5 rounded-full border border-[#F3F5F8]/12">
+                  <TrendingUp className="h-3.5 w-3.5 text-[#F0C671]" />
+                  <span>Each career role maintains its own independent saved analysis • Zero false positives</span>
+                </div>
+              </div>
+            </div>
+          </SpotlightCard>
         </motion.div>
       ) : (
         /* AFTER ANALYSIS RESULTS */
         <div className="space-y-8">
-          {/* SECTION 3: TOP RESULT AREA (Analysis Overview - Standardized Typography Hierarchy) */}
+          {/* SECTION 3: TOP RESULT AREA */}
           <motion.div variants={itemVariants}>
-            <Card className="overflow-hidden border border-border bg-gradient-to-br from-card to-primary/5 shadow-sm min-h-[170px] sm:min-h-[185px] flex items-center">
+            <SpotlightCard className="overflow-hidden bg-gradient-to-br from-[#151920] via-[#101319] to-[#191D25] min-h-[170px] sm:min-h-[185px] flex items-center">
               <CardContent className="p-6 w-full">
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
-                  {/* Left: Role Fit Score (Vertical Centered Layout: Circle on Top, Centered Text Below) */}
+                <div className="sp-analysis-summary grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
+                  {/* Left: Role Fit Score */}
                   <div className="md:col-span-4 flex flex-col items-center justify-center text-center h-full border-b md:border-b-0 md:border-r border-border/60 pb-5 md:pb-0 md:pr-6">
-                    <div
-                      className={cn(
-                        'flex h-20 w-20 sm:h-22 sm:w-22 shrink-0 items-center justify-center rounded-full border-[3.5px] border-current shadow-sm mx-auto',
-                        getScoreBg(readinessScore),
-                        getScoreColor(readinessScore)
-                      )}
-                    >
-                      <span className="font-display text-3xl font-bold tracking-tight">
-                        {readinessScore}%
-                      </span>
-                    </div>
+                    <ReadinessScoreGauge3D
+                      score={readinessScore}
+                      hasAnalysis={true}
+                      size={112}
+                    />
                     <div className="mt-2.5 flex flex-col items-center justify-center text-center space-y-0.5 w-full">
                       <span className="text-xs font-medium text-muted-foreground flex items-center justify-center gap-1">
                         <Sparkles className="h-3.5 w-3.5 text-primary" />
@@ -362,12 +517,12 @@ export function StudentResumeAnalyzer({
                         {getScoreMatchLabel(readinessScore)}
                       </p>
                       <p className="text-xs text-muted-foreground font-medium truncate max-w-[200px] mx-auto">
-                        {selectedRole}
+                        {workspaceRole}
                       </p>
                     </div>
                   </div>
 
-                  {/* Center: Skill Match Summary & Progress (Vertically Centered) */}
+                  {/* Center: Skill Match Summary & Analyzed Resume Provenance */}
                   <div className="md:col-span-5 flex flex-col justify-center space-y-2.5 border-b md:border-b-0 md:border-r border-border/60 pb-5 md:pb-0 md:px-4">
                     <div className="flex items-center justify-between text-sm">
                       <span className="font-semibold text-foreground">
@@ -376,39 +531,154 @@ export function StudentResumeAnalyzer({
                       <span className="font-bold text-primary">{matchedWeight} / {totalWeight}%</span>
                     </div>
                     <Progress value={readinessScore} className="h-2.5 w-full bg-muted" />
-                    <p className="text-xs text-muted-foreground leading-normal">
-                      Evaluated against requirements for{' '}
-                      <span className="font-medium text-foreground">
-                        {JOB_ROLE_REQUIREMENTS[selectedRole]?.title || selectedRole}
-                      </span>
-                    </p>
+                    <div className="space-y-1 text-xs text-muted-foreground leading-normal">
+                      <p>
+                        Evaluated for{' '}
+                        <span className="font-medium text-foreground">
+                          {JOB_ROLE_REQUIREMENTS[workspaceRole]?.title || workspaceRole}
+                        </span>
+                      </p>
+                      <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <span className="inline-flex items-center gap-1 text-foreground font-medium">
+                          <FileText className="h-3.5 w-3.5 text-primary" />
+                          {analyzedFileName || 'Uploaded Resume'}
+                        </span>
+                        {lastAnalyzedAt && (
+                          <span className="inline-flex items-center gap-1">
+                            <Calendar className="h-3.5 w-3.5" />
+                            {new Date(lastAnalyzedAt).toLocaleDateString()}
+                          </span>
+                        )}
+                      </p>
+                    </div>
                   </div>
 
-                  {/* Right: Quick Breakdown (Vertically Centered) */}
-                  <div className="md:col-span-3 flex items-center justify-around text-center md:pl-2">
-                    <div className="px-2 py-1">
-                      <span className="block text-2xl font-bold text-emerald-600 dark:text-emerald-400">
-                        {matchedCount}
-                      </span>
-                      <span className="text-xs font-medium text-muted-foreground">Matched</span>
+                  {/* Right: Quick Breakdown + History Toggle */}
+                  <div className="md:col-span-3 flex flex-col items-center gap-3 md:pl-2">
+                    <div className="flex w-full items-center justify-around text-center">
+                      <div className="px-2 py-1">
+                        <span className="block text-2xl font-bold text-emerald-600 dark:text-emerald-400">
+                          {matchedCount}
+                        </span>
+                        <span className="text-xs font-medium text-muted-foreground">Matched</span>
+                      </div>
+                      <div className="px-2 py-1">
+                        <span className="block text-2xl font-bold text-destructive">
+                          {missingSkills.length}
+                        </span>
+                        <span className="text-xs font-medium text-muted-foreground">Missing</span>
+                      </div>
+                      <div className="px-2 py-1">
+                        <span className="block text-2xl font-bold text-muted-foreground">
+                          {partialSkillsCount}
+                        </span>
+                        <span className="text-xs font-medium text-muted-foreground">Partial</span>
+                      </div>
                     </div>
-                    <div className="px-2 py-1">
-                      <span className="block text-2xl font-bold text-destructive">
-                        {missingSkills.length}
-                      </span>
-                      <span className="text-xs font-medium text-muted-foreground">Missing</span>
-                    </div>
-                    <div className="px-2 py-1">
-                      <span className="block text-2xl font-bold text-muted-foreground">
-                        0
-                      </span>
-                      <span className="text-xs font-medium text-muted-foreground">Partial</span>
-                    </div>
+
+                    {roleHistory.length > 0 && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-8 gap-1.5 text-xs"
+                        onClick={() => setIsHistoryOpen((prev) => !prev)}
+                      >
+                        <History className="h-3.5 w-3.5" />
+                        {isHistoryOpen ? 'Hide History' : `View Analysis History (${roleHistory.length})`}
+                      </Button>
+                    )}
                   </div>
                 </div>
               </CardContent>
-            </Card>
+            </SpotlightCard>
           </motion.div>
+
+          {/* Completed 3D Document + Cluster Assembly Preview */}
+          <motion.div variants={itemVariants}>
+            <ResumeTransformationStage3D
+              phase="completed"
+              fileName={analyzedFileName}
+              targetRole={workspaceRole}
+              readinessScore={readinessScore}
+              matchedCount={matchedCount}
+              missingCount={missingSkills.length}
+              className="h-52 sm:h-60 w-full"
+            />
+          </motion.div>
+
+          {/* Compact Role Analysis History Panel */}
+          {isHistoryOpen && roleHistory.length > 0 && (
+            <Card className="border border-border bg-card shadow-sm">
+              <CardHeader className="p-4 border-b border-border/60 bg-muted/20">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <History className="h-4 w-4 text-primary" />
+                    <CardTitle className="text-sm font-semibold">
+                      Analysis History — {workspaceRole}
+                    </CardTitle>
+                  </div>
+                  {isWorkspaceViewingHistory && (
+                    <Button type="button" size="sm" variant="ghost" className="h-7 text-xs gap-1" onClick={returnToLatestWorkspaceAnalysis}>
+                      <RotateCcw className="h-3 w-3" /> Return to Latest
+                    </Button>
+                  )}
+                </div>
+              </CardHeader>
+              <CardContent className="p-4 space-y-2">
+                {roleHistory.map((item, idx) => {
+                  const isCurrentDisplayed = workspaceActiveRecord?.id
+                    ? workspaceActiveRecord.id === item.id
+                    : idx === 0 && !isWorkspaceViewingHistory;
+                  return (
+                    <div
+                      key={item.id || `${item.resume_id}-${idx}`}
+                      className={cn(
+                        'flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border p-3 text-xs transition-colors',
+                        isCurrentDisplayed ? 'border-primary/40 bg-primary/5' : 'border-border bg-muted/10'
+                      )}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <FileText className="h-4 w-4 text-primary shrink-0" />
+                        <div className="min-w-0">
+                          <p className="font-medium text-foreground truncate">
+                            {item.file_name || 'Uploaded Resume'}
+                            {idx === 0 && (
+                              <Badge variant="secondary" className="ml-2 text-[10px] px-1.5 py-0">
+                                Latest
+                              </Badge>
+                            )}
+                          </p>
+                          <p className="text-muted-foreground">
+                            {item.analyzed_at
+                              ? new Date(item.analyzed_at).toLocaleString()
+                              : 'Saved analysis'}{' '}
+                            • Status: {item.status}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <Badge variant="outline" className="font-semibold">
+                          {item.score}%
+                        </Badge>
+                        {!isCurrentDisplayed && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-xs"
+                            onClick={() => selectWorkspaceHistoryRecord(item)}
+                          >
+                            View
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </CardContent>
+            </Card>
+          )}
 
           {/* SECTION 4: DETAILED SKILL ANALYSIS (2 Columns: Matched vs Skills to Develop) */}
           <motion.div variants={itemVariants} className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -425,7 +695,7 @@ export function StudentResumeAnalyzer({
                   </Badge>
                 </div>
                 <CardDescription className="text-xs text-muted-foreground">
-                  Skills confirmed in your resume with assigned weight
+                  Skills confirmed in {analyzedFileName || 'your resume'} with assigned weight
                 </CardDescription>
               </CardHeader>
               <CardContent className="p-4 sm:p-5 flex-1 space-y-2.5">
@@ -457,7 +727,7 @@ export function StudentResumeAnalyzer({
                   ))
                 ) : (
                   <div className="py-8 text-center text-sm text-muted-foreground">
-                    No core skills matched yet for {selectedRole}.
+                    No core skills matched yet for {workspaceRole}.
                   </div>
                 )}
               </CardContent>
@@ -520,7 +790,7 @@ export function StudentResumeAnalyzer({
                   <CardTitle className="text-base font-semibold text-foreground">Actionable Recommendations</CardTitle>
                 </div>
                 <CardDescription className="text-xs text-muted-foreground">
-                  Targeted steps to boost your readiness score for {JOB_ROLE_REQUIREMENTS[selectedRole]?.title || selectedRole}
+                  Targeted steps to boost your readiness score for {JOB_ROLE_REQUIREMENTS[workspaceRole]?.title || workspaceRole}
                 </CardDescription>
               </CardHeader>
               <CardContent className="p-5">
@@ -541,7 +811,7 @@ export function StudentResumeAnalyzer({
             </Card>
           </motion.div>
 
-          {/* SECTION 6: RESUME INSIGHTS (Unified Extracted Skills + Collapsible Preview) */}
+          {/* SECTION 6: RESUME INSIGHTS */}
           <motion.div variants={itemVariants}>
             <Card className="border border-border bg-card shadow-sm">
               <CardHeader className="p-5 border-b border-border/60 bg-muted/20">
@@ -565,11 +835,10 @@ export function StudentResumeAnalyzer({
                   )}
                 </div>
                 <CardDescription className="text-xs text-muted-foreground">
-                  {extractedSkills.length} candidate skills detected in your document
+                  {extractedSkills.length} candidate skills detected in {analyzedFileName || 'your document'}
                 </CardDescription>
               </CardHeader>
               <CardContent className="p-5 space-y-4">
-                {/* Extracted Skills Cloud */}
                 <div className="flex flex-wrap gap-2">
                   {extractedSkills.map((skill) => (
                     <Badge
@@ -588,7 +857,6 @@ export function StudentResumeAnalyzer({
                   )}
                 </div>
 
-                {/* Collapsible Resume Text Preview */}
                 {isPreviewOpen && resumeText && (
                   <div className="pt-3 border-t border-border/50 space-y-2">
                     <div className="flex items-center justify-between text-xs text-muted-foreground">

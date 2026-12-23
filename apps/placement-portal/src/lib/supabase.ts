@@ -10,6 +10,12 @@ export const isSupabaseConfigured = (): boolean => {
   return Boolean(supabaseUrl && supabaseAnonKey && supabaseUrl !== 'https://placeholder.supabase.co');
 };
 
+export const getSupabasePublicConfig = () => ({
+  url: supabaseUrl,
+  anonKey: supabaseAnonKey,
+  isConfigured: isSupabaseConfigured(),
+});
+
 if (!isSupabaseConfigured()) {
   // eslint-disable-next-line no-console
   console.warn(

@@ -5,12 +5,14 @@ export const queryClient = new QueryClient({
         queries: {
             // Stale time: how long data is considered fresh (5 minutes)
             staleTime: 5 * 60 * 1000,
-            // Cache time: how long data stays in cache when unused (10 minutes)
-            cacheTime: 10 * 60 * 1000,
+            // Cache time: how long data stays in cache when unused (30 minutes)
+            cacheTime: 30 * 60 * 1000,
             // Disable retries
             retry: false,
-            // Don't refetch on window focus by default
+            // Prevent unnecessary refetching on tab switch / focus or remount
             refetchOnWindowFocus: false,
+            refetchOnMount: false,
+            refetchOnReconnect: true,
             // Don't retry on mount
             retryOnMount: false,
         },

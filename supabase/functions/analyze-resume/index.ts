@@ -14,6 +14,7 @@ interface AnalysisRequestBody {
   resume_text?: string;
   target_role: string;
   student_id?: string;
+  file_name?: string;
 }
 
 serve(async (req: Request) => {
@@ -48,13 +49,34 @@ serve(async (req: Request) => {
     }
 
     const body: AnalysisRequestBody = await req.json();
-    const { resume_id, storage_path, resume_text: providedText, target_role, student_id: providedStudentId } = body;
+    const { resume_id, storage_path, resume_text: providedText, target_role, student_id: providedStudentId, file_name: providedFileName } = body;
 
     if (!target_role || target_role.trim().length === 0) {
       return new Response(
         JSON.stringify({ error: 'Target role is required for role-specific analysis' }),
         { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
+    }
+
+    // Verify resume ownership when resume_id is a valid UUID
+    let resolvedFileName = providedFileName || '';
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (resume_id && uuidRegex.test(resume_id)) {
+      const { data: resumeRow, error: resumeErr } = await supabase
+        .from('resumes')
+        .select('id, auth_user_id, file_name')
+        .eq('id', resume_id)
+        .maybeSingle();
+
+      if (!resumeErr && resumeRow && resumeRow.auth_user_id !== user.id) {
+        return new Response(
+          JSON.stringify({ error: 'Forbidden: resume does not belong to authenticated user' }),
+          { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+      if (resumeRow?.file_name && !resolvedFileName) {
+        resolvedFileName = resumeRow.file_name;
+      }
     }
 
     // 2. Resolve student_id securely from public.students
@@ -268,6 +290,7 @@ Return ONLY valid JSON matching this exact structure without markdown backticks 
         matchedWeight,
         totalWeight,
         evaluation: parsedResult.analysis || {},
+        file_name: resolvedFileName || undefined,
       },
       status: 'completed',
       error_message: null,
@@ -276,8 +299,8 @@ Return ONLY valid JSON matching this exact structure without markdown backticks 
       updated_at: now,
     };
 
-    // 6. Database Insert into public.resume_analyses
-    let dbRecord: any = recordPayload;
+    // 6. Database Insert into public.resume_analyses (fall back to composite key update if 23505)
+    let dbRecord: any = { ...recordPayload, file_name: resolvedFileName || undefined };
     try {
       const { data: dbData, error: dbError } = await supabase
         .from('resume_analyses')
@@ -286,7 +309,34 @@ Return ONLY valid JSON matching this exact structure without markdown backticks 
         .maybeSingle();
 
       if (!dbError && dbData) {
-        dbRecord = dbData;
+        dbRecord = { ...dbData, file_name: resolvedFileName || dbData.analysis_data?.file_name };
+      } else if (dbError?.code === '23505' && resume_id) {
+        const { data: updatedData, error: updateErr } = await supabase
+          .from('resume_analyses')
+          .update({
+            score: recordPayload.score,
+            skills: recordPayload.skills,
+            missing_skills: recordPayload.missing_skills,
+            strengths: recordPayload.strengths,
+            weaknesses: recordPayload.weaknesses,
+            recommendations: recordPayload.recommendations,
+            analysis_data: recordPayload.analysis_data,
+            status: 'completed',
+            error_message: null,
+            analyzed_at: now,
+            updated_at: now,
+          })
+          .eq('auth_user_id', user.id)
+          .eq('resume_id', resume_id)
+          .eq('target_role', target_role)
+          .select('*')
+          .maybeSingle();
+
+        if (!updateErr && updatedData) {
+          dbRecord = { ...updatedData, file_name: resolvedFileName || updatedData.analysis_data?.file_name };
+        } else if (updateErr) {
+          console.warn('[AnalyzeResume] Composite update notice:', updateErr.message);
+        }
       } else if (dbError) {
         console.warn('[AnalyzeResume] Database insert notice:', dbError.message);
       }

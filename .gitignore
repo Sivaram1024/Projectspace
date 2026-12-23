@@ -3,4 +3,7 @@ node_modules
 .env.local
 .env.*.local
 dist
+supabase/.temp/
+*.tsbuildinfo
+vite.config.*.timestamp-*.mjs
 

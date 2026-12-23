@@ -1,3 +1,4 @@
+import { sectionMotion } from '@/components/ui3d/spatial/SpatialPrimitives';
 import { useState } from 'react';
 import { motion } from 'framer-motion';
 import { toast } from 'sonner';
@@ -27,16 +28,14 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/textarea';
 import { Building2, Target, Code, Plus, Trash2, CheckCircle } from 'lucide-react';
+import { PortalSectionStage3D } from '@/components/ui3d/spatial/SpatialStage';
 
 const containerVariants = {
     hidden: { opacity: 0 },
     show: { opacity: 1, transition: { staggerChildren: 0.08 } },
 } as const;
 
-const itemVariants = {
-    hidden: { opacity: 0, y: 16 },
-    show: { opacity: 1, y: 0, transition: { duration: 0.35, ease: [0.25, 0.46, 0.45, 0.94] } },
-} as const;
+const itemVariants = sectionMotion;
 
 interface AdminManageDrivesProps {
     drives: PlacementDrive[];
@@ -483,7 +482,7 @@ export function AdminManageDrives({ drives, skills, eligibilityCriteria, driveRe
                                     <Button type="button" variant={skillReq.isMandatory ? 'default' : 'outline'} size="sm" onClick={() => handleSkillChange(index, 'isMandatory', !skillReq.isMandatory)}>
                                         {skillReq.isMandatory ? 'Mandatory' : 'Optional'}
                                     </Button>
-                                    <Button type="button" variant="ghost" size="icon" onClick={() => handleRemoveSkillRequirement(index)} className="text-destructive hover:bg-destructive/10">
+                                    <Button type="button" variant="ghost" size="icon" aria-label="Remove skill requirement" onClick={() => handleRemoveSkillRequirement(index)} className="text-destructive hover:bg-destructive/10">
                                         <Trash2 className="h-4 w-4" />
                                     </Button>
                                 </div>
@@ -504,9 +503,9 @@ export function AdminManageDrives({ drives, skills, eligibilityCriteria, driveRe
                 </div>
                 <Dialog open={isAddDialogOpen} onOpenChange={(open: boolean) => { if (!open) resetForm(); setIsAddDialogOpen(open); }}>
                     <DialogTrigger asChild>
-                        <Button className="gap-2"><Plus className="h-4 w-4" /> Add Drive</Button>
+                        <Button className="gap-2 pt-gradient-primary border-0 shadow-md"><Plus className="h-4 w-4" /> Add Drive</Button>
                     </DialogTrigger>
-                    <DialogContent className="max-h-[90vh] max-w-3xl overflow-y-auto">
+                    <DialogContent className="sp-drive-dialog max-h-[90dvh] sm:max-w-3xl overflow-y-auto">
                         <DialogHeader>
                             <DialogTitle>Add New Placement Drive</DialogTitle>
                             <DialogDescription>Create a new placement drive with eligibility criteria and skill requirements</DialogDescription>
@@ -522,9 +521,19 @@ export function AdminManageDrives({ drives, skills, eligibilityCriteria, driveRe
                 </Dialog>
             </motion.div>
 
+            <motion.div variants={itemVariants}>
+                <PortalSectionStage3D
+                    variant="admin-drives"
+                    eyebrow="Drive Operations"
+                    title="Campus Recruitment Management"
+                    subtitle="Configure eligibility criteria, required technical skills, and active company drives"
+                    heightClass="h-36"
+                />
+            </motion.div>
+
             {/* Edit Dialog */}
             <Dialog open={isEditDialogOpen} onOpenChange={(open: boolean) => { if (!open) resetForm(); setIsEditDialogOpen(open); }}>
-                <DialogContent className="max-h-[90vh] max-w-3xl overflow-y-auto">
+                <DialogContent className="sp-drive-dialog max-h-[90dvh] sm:max-w-3xl overflow-y-auto">
                     <DialogHeader>
                         <DialogTitle>Edit Placement Drive</DialogTitle>
                         <DialogDescription>Update the drive details, eligibility criteria, and skill requirements</DialogDescription>
@@ -540,7 +549,7 @@ export function AdminManageDrives({ drives, skills, eligibilityCriteria, driveRe
             </Dialog>
 
             <motion.div variants={itemVariants}>
-                <Card>
+                <Card className="pt-3d-card rounded-2xl">
                     <CardContent className="p-6">
                         <div className="space-y-4">
                             {drives.length === 0 ? (
@@ -550,9 +559,9 @@ export function AdminManageDrives({ drives, skills, eligibilityCriteria, driveRe
                                 </div>
                             ) : (
                                 drives.map((drive: PlacementDrive) => (
-                                    <div key={drive.id} className="flex items-center justify-between rounded-xl border-2 border-border/80 p-4 transition-colors hover:bg-accent/50">
+                                    <div key={drive.id} className="sp-record pt-3d-card flex flex-wrap gap-4 items-center justify-between rounded-xl p-4">
                                         <div className="flex items-center gap-4">
-                                            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-primary/10"><Building2 className="h-6 w-6 text-primary" /></div>
+                                            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#FFE1A4] to-[#F0C671] text-[#090B0F] shadow-sm"><Building2 className="h-6 w-6" /></div>
                                             <div className="min-w-0">
                                                 <p className="font-medium text-card-foreground">{drive.companyName}</p>
                                                 <p className="text-sm text-muted-foreground">{drive.jobRole} • {drive.packageLPA ? `${drive.packageLPA} LPA` : 'Not disclosed'}</p>

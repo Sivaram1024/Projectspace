@@ -187,7 +187,8 @@ export function evaluatePlacementEligibility(
   driveRequirements: DriveRequirement[],
   studentSkills: StudentSkill[],
   masterSkills: Skill[],
-  resumeAnalysis: ResumeAnalysisRecord | null
+  resumeAnalysis: ResumeAnalysisRecord | null,
+  authUserId?: string
 ): EligibilityResult {
   const failedHardConditions: string[] = [];
   const passedHardConditions: string[] = [];
@@ -302,9 +303,9 @@ export function evaluatePlacementEligibility(
   const hardConditionsMet = failedHardConditions.length === 0;
 
   // 2. SKILL MATCH EVALUATION
-  // Collect student's verified profile skills
+  // Collect student's profile skills (matching either students.id or authenticated user ID)
   const studentProfileSkills = studentSkills.filter(
-    (ss) => !ss.student?.id || ss.student.id === student.id
+    (ss) => !ss.student?.id || ss.student.id === student.id || Boolean(authUserId && ss.student.id === authUserId)
   );
 
   const profileSkillMap = new Map<string, { name: string; proficiencyKey: StudentSkillProficiencyKey }>();

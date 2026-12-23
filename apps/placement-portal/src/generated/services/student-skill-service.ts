@@ -21,6 +21,10 @@ function isValidUUID(val?: string | null): boolean {
   return Boolean(val && UUID_REGEX.test(val));
 }
 
+function normalizeSkillName(name: string): string {
+  return name.trim().toLowerCase();
+}
+
 function getActiveAuthUserIdSync(): string {
   if (typeof localStorage !== 'undefined') {
     try {
@@ -47,17 +51,20 @@ function getActiveAuthUserIdSync(): string {
 }
 
 async function getActiveAuthUserId(): Promise<string> {
-  try {
-    const { data: { session } } = await supabase.auth.getSession();
-    if (session?.user?.id) return session.user.id;
-  } catch {
-    // Continue to sync fallback
+  if (isSupabaseConfigured()) {
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session?.user?.id) return session.user.id;
+    } catch {
+      // Continue to sync fallback
+    }
   }
   return getActiveAuthUserIdSync();
 }
 
 function getLocalSkillsStore(): Record<string, StudentSkill[]> {
   try {
+    if (typeof localStorage === 'undefined') return {};
     const raw = localStorage.getItem(LOCAL_STORAGE_SKILLS_KEY);
     return raw ? JSON.parse(raw) : {};
   } catch {
@@ -67,6 +74,7 @@ function getLocalSkillsStore(): Record<string, StudentSkill[]> {
 
 function saveLocalSkillsStore(store: Record<string, StudentSkill[]>): void {
   try {
+    if (typeof localStorage === 'undefined') return;
     localStorage.setItem(LOCAL_STORAGE_SKILLS_KEY, JSON.stringify(store));
   } catch {
     // Ignore storage quota errors
@@ -76,7 +84,7 @@ function saveLocalSkillsStore(store: Record<string, StudentSkill[]>): void {
 function mapDBRowToStudentSkill(row: any): StudentSkill {
   return {
     id: row.id,
-    studentSkillName: row.skill_name ? `${row.student_id} - ${row.skill_name}` : (row.id || 'Skill'),
+    studentSkillName: row.skill_name ? `${row.student_id || row.auth_user_id} - ${row.skill_name}` : (row.id || 'Skill'),
     proficiencyKey: (row.proficiency_key as StudentSkillProficiencyKey) || 'ProficiencyKey1',
     skill: {
       id: row.skill_id || row.id,
@@ -96,224 +104,270 @@ export class StudentSkillService {
   }
 
   /**
-   * Retrieve all StudentSkill records for the active student.
-   * Supabase PostgreSQL is the authoritative source, backed by user-scoped persistent cache.
+   * Retrieve all StudentSkill records for the authenticated student.
+   * Supabase PostgreSQL is the single authoritative source of truth.
+   * Throws on Supabase retrieval errors so the UI never silently wipes skills.
    */
-  static async getAll(_options?: IOperationOptions): Promise<StudentSkill[]> {
-    const activeUserId = await getActiveAuthUserId();
+  static async getAll(_options?: IOperationOptions, explicitUserId?: string): Promise<StudentSkill[]> {
+    const activeUserId = explicitUserId || (await getActiveAuthUserId());
+    if (!activeUserId || activeUserId === 'anonymous') {
+      return [];
+    }
+
     const store = getLocalSkillsStore();
     const cachedUserSkills = store[activeUserId] || [];
 
-    if (!isSupabaseConfigured()) {
+    if (!isSupabaseConfigured() || !isValidUUID(activeUserId)) {
       return cachedUserSkills;
     }
 
-    try {
-      let query = supabase.from('student_skills').select('*');
-      if (activeUserId && activeUserId !== 'anonymous') {
-        query = query.or(`auth_user_id.eq.${activeUserId},student_id.eq.${activeUserId}`);
-      }
+    const { data, error } = await supabase
+      .from('student_skills')
+      .select('*')
+      .eq('auth_user_id', activeUserId)
+      .order('created_at', { ascending: true });
 
-      const { data, error } = await query;
-      if (!error && Array.isArray(data)) {
-        const mappedSkills = data.map(mapDBRowToStudentSkill);
-        // Persist to user-scoped cache to guarantee instant F5 recovery
-        store[activeUserId] = mappedSkills;
-        saveLocalSkillsStore(store);
-        return mappedSkills;
-      }
-      if (error) {
-        console.warn('[StudentSkillService] Notice: Supabase query returned:', error.message);
-      }
-    } catch (err) {
-      console.warn('[StudentSkillService] Supabase network error, serving persisted cache:', err);
+    if (error) {
+      throw new Error(`Unable to load your saved skills: ${error.message}`);
     }
 
-    return cachedUserSkills;
+    const mappedSkills = (data || []).map(mapDBRowToStudentSkill);
+    store[activeUserId] = mappedSkills;
+    saveLocalSkillsStore(store);
+    return mappedSkills;
   }
 
   /**
-   * Create and persist a new StudentSkill in Supabase and local cache.
+   * Create and permanently persist a new StudentSkill in Supabase.
+   * Rejects empty names, prevents case-insensitive duplicates, and throws on DB failure.
    */
-  static async create(record: Omit<StudentSkill, 'id'>): Promise<StudentSkill> {
-    const activeUserId = await getActiveAuthUserId();
-    const studentId = record.student?.id || activeUserId;
-    const skillName = record.skill?.name1?.trim();
-
-    if (!skillName) {
-      throw new Error('Skill name cannot be empty');
+  static async create(record: Omit<StudentSkill, 'id'>, explicitUserId?: string): Promise<StudentSkill> {
+    const activeUserId = explicitUserId || (await getActiveAuthUserId());
+    if (!activeUserId || activeUserId === 'anonymous') {
+      throw new Error('Authentication required to save skills.');
     }
 
-    // Check duplicate skill entry for this student
-    const store = getLocalSkillsStore();
-    const currentList = store[activeUserId] || [];
-    const isDuplicate = currentList.some(
-      (s) => s.skill?.name1?.toLowerCase() === skillName.toLowerCase()
-    );
+    const skillName = record.skill?.name1?.trim();
+    if (!skillName) {
+      throw new Error('Skill name cannot be empty.');
+    }
 
-    if (isDuplicate) {
+    const normalized = normalizeSkillName(skillName);
+    const studentId = record.student?.id || activeUserId;
+
+    // Offline / demo fallback mode (non-UUID demo user or unconfigured Supabase)
+    if (!isSupabaseConfigured() || !isValidUUID(activeUserId)) {
+      const store = getLocalSkillsStore();
+      const currentList = store[activeUserId] || [];
+      const isDuplicate = currentList.some(
+        (s) => normalizeSkillName(s.skill?.name1 || '') === normalized
+      );
+
+      if (isDuplicate) {
+        throw new Error(`Skill "${skillName}" is already added to your profile`);
+      }
+
+      const newId = generateUUID();
+      const newSkill: StudentSkill = {
+        id: newId,
+        studentSkillName: record.studentSkillName || `${record.student?.name1 || 'Student'} - ${skillName}`,
+        proficiencyKey: record.proficiencyKey || 'ProficiencyKey1',
+        skill: {
+          id: record.skill?.id || generateUUID(),
+          name1: skillName,
+        },
+        student: {
+          id: studentId,
+          name1: record.student?.name1 || 'Student',
+        },
+        verified: false,
+      };
+
+      store[activeUserId] = [...currentList, newSkill];
+      saveLocalSkillsStore(store);
+      return newSkill;
+    }
+
+    // Authoritative Supabase persistence
+    const { data: existingRows, error: checkError } = await supabase
+      .from('student_skills')
+      .select('id, skill_name')
+      .eq('auth_user_id', activeUserId);
+
+    if (checkError) {
+      throw new Error('Unable to save your skill. Please try again.');
+    }
+
+    const duplicate = (existingRows || []).some(
+      (r: { skill_name?: string }) => normalizeSkillName(r.skill_name || '') === normalized
+    );
+    if (duplicate) {
       throw new Error(`Skill "${skillName}" is already added to your profile`);
     }
 
     const newId = generateUUID();
-    const newSkill: StudentSkill = {
+    const now = new Date().toISOString();
+    const proficiencyKey = record.proficiencyKey || 'ProficiencyKey1';
+
+    const dbRow = {
       id: newId,
-      studentSkillName: record.studentSkillName || `${record.student?.name1 || 'Student'} - ${skillName}`,
-      proficiencyKey: record.proficiencyKey || 'ProficiencyKey1',
-      skill: {
-        id: record.skill?.id || generateUUID(),
-        name1: skillName,
-      },
-      student: {
-        id: studentId,
-        name1: record.student?.name1 || 'Student',
-      },
-      verified: Boolean(record.verified),
+      auth_user_id: activeUserId,
+      student_id: studentId,
+      skill_id: record.skill?.id || newId,
+      skill_name: skillName,
+      skill_category: 'Technical',
+      proficiency_key: proficiencyKey,
+      proficiency_level: StudentSkillProficiencyKeyToLabel[proficiencyKey] || 'Intermediate',
+      verified: false, // Self-reported student skills always start unverified
+      created_at: now,
+      updated_at: now,
     };
 
-    // Update local cache immediately
-    store[activeUserId] = [...currentList, newSkill];
-    saveLocalSkillsStore(store);
+    const { data, error } = await supabase
+      .from('student_skills')
+      .insert([dbRow])
+      .select('*')
+      .single();
 
-    // Persist to Supabase if configured
-    if (isSupabaseConfigured()) {
-      try {
-        const authUserId = isValidUUID(activeUserId) ? activeUserId : null;
-        const dbRow = {
-          id: newId,
-          auth_user_id: authUserId,
-          student_id: studentId,
-          skill_id: newSkill.skill.id,
-          skill_name: skillName,
-          skill_category: 'Technical',
-          proficiency_key: newSkill.proficiencyKey,
-          proficiency_level: StudentSkillProficiencyKeyToLabel[newSkill.proficiencyKey] || 'Intermediate',
-          verified: newSkill.verified,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        };
-
-        const { data, error } = await supabase
-          .from('student_skills')
-          .insert([dbRow])
-          .select('*')
-          .maybeSingle();
-
-        if (data && !error) {
-          const persisted = mapDBRowToStudentSkill(data);
-          store[activeUserId] = store[activeUserId].map((s) => (s.id === newId ? persisted : s));
-          saveLocalSkillsStore(store);
-          return persisted;
-        }
-
-        if (error) {
-          console.warn('[StudentSkillService] Supabase insert notice (persisted in local cache):', error.message);
-        }
-      } catch (err) {
-        console.warn('[StudentSkillService] Failed to insert to Supabase, retained in cache:', err);
+    if (error || !data) {
+      if (error?.code === '23505') {
+        throw new Error(`Skill "${skillName}" is already added to your profile`);
       }
+      throw new Error('Unable to save your skill. Please try again.');
     }
 
-    return newSkill;
+    const persisted = mapDBRowToStudentSkill(data);
+    const store = getLocalSkillsStore();
+    const currentList = store[activeUserId] || [];
+    store[activeUserId] = [...currentList.filter((s) => s.id !== persisted.id), persisted];
+    saveLocalSkillsStore(store);
+    return persisted;
   }
 
   /**
-   * Update an existing StudentSkill (e.g. changing proficiency).
+   * Update an existing StudentSkill proficiency in Supabase.
+   * Throws on DB failure so stale UI state never diverges from Supabase.
    */
   static async update(
     id: string,
-    changedFields: Partial<Omit<StudentSkill, 'id'>>
+    changedFields: Partial<Omit<StudentSkill, 'id'>>,
+    explicitUserId?: string
   ): Promise<StudentSkill> {
-    const activeUserId = await getActiveAuthUserId();
+    const activeUserId = explicitUserId || (await getActiveAuthUserId());
+    if (!activeUserId || activeUserId === 'anonymous') {
+      throw new Error('Authentication required to update skills.');
+    }
+
+    if (!isSupabaseConfigured() || !isValidUUID(activeUserId)) {
+      const store = getLocalSkillsStore();
+      const currentList = store[activeUserId] || [];
+      const existingIndex = currentList.findIndex((s) => s.id === id);
+
+      if (existingIndex === -1) {
+        throw new Error(`Student skill record with id ${id} not found`);
+      }
+
+      const updatedSkill: StudentSkill = {
+        ...currentList[existingIndex],
+        ...changedFields,
+      };
+
+      currentList[existingIndex] = updatedSkill;
+      store[activeUserId] = currentList;
+      saveLocalSkillsStore(store);
+      return updatedSkill;
+    }
+
+    const dbUpdates: Record<string, any> = {
+      updated_at: new Date().toISOString(),
+    };
+    if (changedFields.proficiencyKey) {
+      dbUpdates.proficiency_key = changedFields.proficiencyKey;
+      dbUpdates.proficiency_level =
+        StudentSkillProficiencyKeyToLabel[changedFields.proficiencyKey] || 'Intermediate';
+    }
+
+    const { data, error } = await supabase
+      .from('student_skills')
+      .update(dbUpdates)
+      .eq('id', id)
+      .eq('auth_user_id', activeUserId)
+      .select('*')
+      .single();
+
+    if (error || !data) {
+      throw new Error('Unable to update skill proficiency. Please try again.');
+    }
+
+    const persisted = mapDBRowToStudentSkill(data);
     const store = getLocalSkillsStore();
     const currentList = store[activeUserId] || [];
-    const existingIndex = currentList.findIndex((s) => s.id === id);
-
-    if (existingIndex === -1) {
-      throw new Error(`Student skill record with id ${id} not found`);
-    }
-
-    const updatedSkill: StudentSkill = {
-      ...currentList[existingIndex],
-      ...changedFields,
-    };
-
-    currentList[existingIndex] = updatedSkill;
-    store[activeUserId] = currentList;
+    store[activeUserId] = currentList.map((s) => (s.id === id ? persisted : s));
     saveLocalSkillsStore(store);
-
-    if (isSupabaseConfigured()) {
-      try {
-        const dbUpdates: Record<string, any> = {
-          updated_at: new Date().toISOString(),
-        };
-        if (changedFields.proficiencyKey) {
-          dbUpdates.proficiency_key = changedFields.proficiencyKey;
-          dbUpdates.proficiency_level = StudentSkillProficiencyKeyToLabel[changedFields.proficiencyKey];
-        }
-        if (changedFields.verified !== undefined) {
-          dbUpdates.verified = changedFields.verified;
-        }
-
-        await supabase
-          .from('student_skills')
-          .update(dbUpdates)
-          .eq('id', id);
-      } catch (err) {
-        console.warn('[StudentSkillService] Supabase update notice:', err);
-      }
-    }
-
-    return updatedSkill;
+    return persisted;
   }
 
   /**
-   * Delete a StudentSkill by ID.
+   * Delete a StudentSkill by ID from Supabase, enforcing auth_user_id ownership.
+   * Throws on DB failure so deleted skills never vanish falsely or reappear unexpectedly.
    */
-  static async delete(id: string): Promise<void> {
-    const activeUserId = await getActiveAuthUserId();
+  static async delete(id: string, explicitUserId?: string): Promise<void> {
+    const activeUserId = explicitUserId || (await getActiveAuthUserId());
+    if (!activeUserId || activeUserId === 'anonymous') {
+      throw new Error('Authentication required to delete skills.');
+    }
+
+    if (!isSupabaseConfigured() || !isValidUUID(activeUserId)) {
+      const store = getLocalSkillsStore();
+      const currentList = store[activeUserId] || [];
+      store[activeUserId] = currentList.filter((s) => s.id !== id);
+      saveLocalSkillsStore(store);
+      return;
+    }
+
+    const { data, error } = await supabase
+      .from('student_skills')
+      .delete()
+      .eq('id', id)
+      .eq('auth_user_id', activeUserId)
+      .select('id');
+
+    if (error || !data || data.length === 0) {
+      throw new Error('Unable to remove skill. Please try again.');
+    }
+
     const store = getLocalSkillsStore();
     const currentList = store[activeUserId] || [];
     store[activeUserId] = currentList.filter((s) => s.id !== id);
     saveLocalSkillsStore(store);
-
-    if (isSupabaseConfigured()) {
-      try {
-        await supabase
-          .from('student_skills')
-          .delete()
-          .eq('id', id);
-      } catch (err) {
-        console.warn('[StudentSkillService] Supabase delete notice:', err);
-      }
-    }
   }
 
   /**
    * Retrieve a single StudentSkill by ID.
    */
-  static async get(id: string): Promise<StudentSkill> {
-    const activeUserId = await getActiveAuthUserId();
+  static async get(id: string, explicitUserId?: string): Promise<StudentSkill> {
+    const activeUserId = explicitUserId || (await getActiveAuthUserId());
+
+    if (isSupabaseConfigured() && isValidUUID(activeUserId)) {
+      const { data, error } = await supabase
+        .from('student_skills')
+        .select('*')
+        .eq('id', id)
+        .eq('auth_user_id', activeUserId)
+        .maybeSingle();
+
+      if (error) {
+        throw new Error(`Failed to fetch skill: ${error.message}`);
+      }
+      if (data) {
+        return mapDBRowToStudentSkill(data);
+      }
+    }
+
     const store = getLocalSkillsStore();
     const currentList = store[activeUserId] || [];
     const local = currentList.find((s) => s.id === id);
     if (local) return local;
-
-    if (isSupabaseConfigured()) {
-      try {
-        const { data, error } = await supabase
-          .from('student_skills')
-          .select('*')
-          .eq('id', id)
-          .maybeSingle();
-
-        if (data && !error) {
-          return mapDBRowToStudentSkill(data);
-        }
-      } catch (err) {
-        console.warn('[StudentSkillService] Supabase get error:', err);
-      }
-    }
 
     throw new Error(`Student skill record with id ${id} not found`);
   }

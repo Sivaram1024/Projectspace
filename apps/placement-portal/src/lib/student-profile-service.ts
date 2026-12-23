@@ -133,7 +133,7 @@ export async function getOrCreateStudentProfile(user: User): Promise<Student> {
 
     const { data: insertedData, error: insertError } = await supabase
       .from('students')
-      .insert([newRecord])
+      .upsert([newRecord], { onConflict: 'auth_user_id', ignoreDuplicates: true })
       .select('*')
       .maybeSingle();
 
@@ -144,8 +144,8 @@ export async function getOrCreateStudentProfile(user: User): Promise<Student> {
       return mapped;
     }
 
-    // 3. Re-query in case a concurrent request or DB trigger already created the row
-    if (insertError) {
+    // 3. Re-query in case ignoreDuplicates suppressed returning the pre-existing or trigger-created row
+    if (insertError || !insertedData) {
       const { data: existingData, error: retryError } = await supabase
         .from('students')
         .select('*')

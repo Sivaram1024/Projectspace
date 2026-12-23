@@ -37,15 +37,30 @@ export interface ResumeAnalysisRecord {
 }
 
 const LOCAL_STORAGE_RESUME_ANALYSES_KEY = 'placement_portal_resume_analyses_v3';
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isValidUUID(val?: string | null): boolean {
+  return Boolean(val && UUID_REGEX.test(val));
+}
 
 function getLocalResumeAnalyses(): ResumeAnalysisRecord[] {
   try {
     if (typeof localStorage === 'undefined') return [];
     const raw = localStorage.getItem(LOCAL_STORAGE_RESUME_ANALYSES_KEY);
-    return raw ? JSON.parse(raw) : [];
+    const parsed = raw ? (JSON.parse(raw) as ResumeAnalysisRecord[]) : [];
+    return sortAnalysesDesc(Array.isArray(parsed) ? parsed : []);
   } catch (err) {
     return [];
   }
+}
+
+function sortAnalysesDesc(records: ResumeAnalysisRecord[]): ResumeAnalysisRecord[] {
+  return [...records].sort((a, b) => {
+    const timeA = new Date(a.analyzed_at || a.created_at || 0).getTime();
+    const timeB = new Date(b.analyzed_at || b.created_at || 0).getTime();
+    if (timeB !== timeA) return timeB - timeA;
+    return String(b.id || '').localeCompare(String(a.id || ''));
+  });
 }
 
 function saveLocalResumeAnalysis(record: ResumeAnalysisRecord) {
@@ -63,7 +78,7 @@ function saveLocalResumeAnalysis(record: ResumeAnalysisRecord) {
     } else {
       records.unshift(record);
     }
-    localStorage.setItem(LOCAL_STORAGE_RESUME_ANALYSES_KEY, JSON.stringify(records));
+    localStorage.setItem(LOCAL_STORAGE_RESUME_ANALYSES_KEY, JSON.stringify(sortAnalysesDesc(records)));
   } catch (err) {
     // Ignore quota errors
   }
@@ -239,6 +254,47 @@ export const JOB_ROLE_REQUIREMENTS: Record<string, RoleRequirementConfig> = {
   },
 };
 
+export const SUPPORTED_CAREER_ROLES = Object.keys(JOB_ROLE_REQUIREMENTS);
+
+export function normalizeTargetRole(rawRole?: string | null): string {
+  if (!rawRole) return 'Software Engineer';
+  const trimmed = rawRole.trim().toLowerCase();
+  const exact = SUPPORTED_CAREER_ROLES.find((r) => r.toLowerCase() === trimmed);
+  if (exact) return exact;
+  if (trimmed === 'ml engineer') return 'Machine Learning Engineer';
+  return rawRole.trim();
+}
+
+export function mapDBRowToAnalysisRecord(data: any): ResumeAnalysisRecord {
+  const joinedResume = Array.isArray(data?.resumes) ? data.resumes[0] : data?.resumes;
+  const resolvedFileName =
+    joinedResume?.file_name ||
+    data?.analysis_data?.file_name ||
+    data?.file_name ||
+    '';
+
+  return {
+    id: data.id,
+    resume_id: data.resume_id || undefined,
+    auth_user_id: data.auth_user_id,
+    student_id: data.student_id || undefined,
+    target_role: normalizeTargetRole(data.target_role),
+    score: Number(data.score) || 0,
+    skills: Array.isArray(data.skills) ? data.skills : [],
+    missing_skills: Array.isArray(data.missing_skills) ? data.missing_skills : [],
+    strengths: Array.isArray(data.strengths) ? data.strengths : [],
+    weaknesses: Array.isArray(data.weaknesses) ? data.weaknesses : [],
+    recommendations: Array.isArray(data.recommendations) ? data.recommendations : [],
+    analysis_data: data.analysis_data || undefined,
+    status: data.status || 'completed',
+    error_message: data.error_message || null,
+    file_name: resolvedFileName,
+    created_at: data.created_at,
+    updated_at: data.updated_at,
+    analyzed_at: data.analyzed_at || data.created_at,
+  };
+}
+
 /**
  * Standard job role requirement specifications with skill weights summing to 100.
  */
@@ -404,7 +460,7 @@ export async function analyzeResumeWithBackend({
   }
 
   // 1. Invoke Supabase Edge Function 'analyze-resume' if configured
-  if (isSupabaseConfigured()) {
+  if (isSupabaseConfigured() && isValidUUID(userId)) {
     try {
       console.log(`[ResumeAnalysis] Invoking Edge Function for role: "${targetRole}", resumeId: "${resumeId}"`);
       const { data, error } = await supabase.functions.invoke('analyze-resume', {
@@ -414,6 +470,7 @@ export async function analyzeResumeWithBackend({
           resume_text: resumeText,
           target_role: targetRole,
           student_id: studentId,
+          file_name: fileName,
         },
       });
 
@@ -448,14 +505,31 @@ export async function analyzeResumeWithBackend({
           }
         }
 
+        const resolvedFile = fileName || data.file_name || data.analysis_data?.file_name || 'Resume.pdf';
         const record: ResumeAnalysisRecord = {
           ...data,
+          target_role: normalizeTargetRole(data.target_role || targetRole),
           score: authoritativeScore,
-          file_name: fileName || data.file_name || 'Resume.pdf',
+          file_name: resolvedFile,
+          analyzed_at: data.analyzed_at || data.created_at || now,
+          analysis_data: {
+            ...(data.analysis_data || {}),
+            weightedSkills,
+            file_name: resolvedFile,
+          },
         };
 
-        saveLocalResumeAnalysis(record);
-        return record;
+        if (record.id) {
+          if (isValidUUID(resumeId)) {
+            await supabase
+              .from('resumes')
+              .update({ status: 'analyzed', updated_at: now })
+              .eq('id', resumeId)
+              .eq('auth_user_id', userId);
+          }
+          saveLocalResumeAnalysis(record);
+          return record;
+        }
       }
     } catch (edgeErr: any) {
       console.warn('[ResumeAnalysis] Edge function invoke failure, falling back to local evaluation:', edgeErr?.message);
@@ -538,11 +612,14 @@ export async function analyzeResumeWithBackend({
     `Highlight hands-on problem solving and repository links tailored for ${targetRole}.`,
   ];
 
+  const canonicalRole = normalizeTargetRole(targetRole);
+  const resolvedFile = fileName || 'Resume.pdf';
+
   const record: ResumeAnalysisRecord = {
     auth_user_id: userId,
     student_id: studentId || userId,
     resume_id: resumeId,
-    target_role: targetRole,
+    target_role: canonicalRole,
     score: calculatedScore,
     skills: matchedSkillNames,
     missing_skills: missingSkillNames,
@@ -555,53 +632,89 @@ export async function analyzeResumeWithBackend({
       matchedCount: matchedSkillNames.length,
       matchedWeight,
       totalWeight,
+      file_name: resolvedFile,
     },
     status: 'completed',
-    file_name: fileName || 'Resume.pdf',
+    file_name: resolvedFile,
     analyzed_at: now,
     created_at: now,
     updated_at: now,
   };
 
-  saveLocalResumeAnalysis(record);
+  // 3. Persist to public.resume_analyses in Supabase if configured with real UUID user
+  if (isSupabaseConfigured() && isValidUUID(userId)) {
+    const dbPayload = {
+      auth_user_id: userId,
+      student_id: studentId || userId,
+      resume_id: isValidUUID(resumeId) ? resumeId : null,
+      target_role: canonicalRole,
+      score: calculatedScore,
+      skills: record.skills,
+      missing_skills: record.missing_skills,
+      strengths: record.strengths,
+      weaknesses: record.weaknesses,
+      recommendations: record.recommendations,
+      analysis_data: record.analysis_data,
+      status: 'completed',
+      analyzed_at: now,
+      created_at: now,
+      updated_at: now,
+    };
 
-  // 3. Persist to public.resume_analyses in Supabase if configured
-  if (isSupabaseConfigured()) {
-    try {
-      const dbPayload = {
-        auth_user_id: userId,
-        student_id: studentId || userId,
-        resume_id: resumeId || null,
-        target_role: targetRole,
-        score: calculatedScore,
-        skills: record.skills,
-        missing_skills: record.missing_skills,
-        strengths: record.strengths,
-        weaknesses: record.weaknesses,
-        recommendations: record.recommendations,
-        analysis_data: record.analysis_data,
-        status: 'completed',
-        analyzed_at: now,
-        created_at: now,
-        updated_at: now,
-      };
+    const { data: dbData, error: dbError } = await supabase
+      .from('resume_analyses')
+      .insert([dbPayload])
+      .select('*, resumes(file_name, storage_path)')
+      .maybeSingle();
 
-      const { data: dbData, error: dbError } = await supabase
+    if (dbError?.code === '23505' && isValidUUID(resumeId)) {
+      // Composite key (auth_user_id, resume_id, target_role) already exists: update that exact combination
+      const { data: updatedData, error: updateErr } = await supabase
         .from('resume_analyses')
-        .insert([dbPayload])
-        .select('*')
+        .update({
+          score: dbPayload.score,
+          skills: dbPayload.skills,
+          missing_skills: dbPayload.missing_skills,
+          strengths: dbPayload.strengths,
+          weaknesses: dbPayload.weaknesses,
+          recommendations: dbPayload.recommendations,
+          analysis_data: dbPayload.analysis_data,
+          status: 'completed',
+          error_message: null,
+          analyzed_at: now,
+          updated_at: now,
+        })
+        .eq('auth_user_id', userId)
+        .eq('resume_id', resumeId)
+        .eq('target_role', canonicalRole)
+        .select('*, resumes(file_name, storage_path)')
         .maybeSingle();
 
-      if (dbError) {
-        console.warn('[ResumeAnalysis] Database insert notice:', dbError.message);
-      } else if (dbData?.id) {
-        record.id = dbData.id;
+      if (updateErr) {
+        throw new Error(`Database update failed: ${updateErr.message}`);
       }
-    } catch (insertErr: any) {
-      console.warn('[ResumeAnalysis] Database insert error:', insertErr?.message);
+      if (updatedData) {
+        const mapped = mapDBRowToAnalysisRecord(updatedData);
+        saveLocalResumeAnalysis(mapped);
+        return mapped;
+      }
+    } else if (dbError) {
+      throw new Error(`Failed to save analysis to Supabase: ${dbError.message}`);
+    } else if (dbData) {
+      const mapped = mapDBRowToAnalysisRecord(dbData);
+      if (isValidUUID(resumeId)) {
+        await supabase
+          .from('resumes')
+          .update({ status: 'analyzed', updated_at: now })
+          .eq('id', resumeId)
+          .eq('auth_user_id', userId);
+      }
+      saveLocalResumeAnalysis(mapped);
+      return mapped;
     }
   }
 
+  saveLocalResumeAnalysis(record);
   return record;
 }
 
@@ -627,8 +740,113 @@ export async function saveResumeAnalysis(
 }
 
 /**
+ * Retrieves all completed resume analyses for an authenticated user across all target roles,
+ * ordered newest-first deterministically. Throws on Supabase query errors.
+ */
+export async function getAllUserResumeAnalyses(
+  userId: string | undefined
+): Promise<ResumeAnalysisRecord[]> {
+  if (!userId) return [];
+
+  if (isSupabaseConfigured() && isValidUUID(userId)) {
+    const { data, error } = await supabase
+      .from('resume_analyses')
+      .select('*, resumes(file_name, storage_path)')
+      .eq('auth_user_id', userId)
+      .eq('status', 'completed')
+      .order('analyzed_at', { ascending: false })
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false });
+
+    if (error) {
+      throw new Error(`Failed to load saved analyses: ${error.message}`);
+    }
+
+    const mapped = (data || []).map(mapDBRowToAnalysisRecord);
+    return sortAnalysesDesc(mapped);
+  }
+
+  return getLocalResumeAnalyses().filter(
+    (r) => r.auth_user_id === userId && r.status === 'completed'
+  );
+}
+
+/**
+ * Groups completed analyses by canonical target role, keeping the latest record per role.
+ */
+export function buildLatestRoleAnalysesMap(
+  records: ResumeAnalysisRecord[]
+): Partial<Record<string, ResumeAnalysisRecord>> {
+  const sorted = sortAnalysesDesc(records);
+  const map: Partial<Record<string, ResumeAnalysisRecord>> = {};
+  for (const rec of sorted) {
+    if (rec.status !== 'completed') continue;
+    const role = normalizeTargetRole(rec.target_role);
+    if (!map[role]) {
+      map[role] = rec;
+    }
+  }
+  return map;
+}
+
+/**
+ * Groups all completed analyses by canonical target role for history viewing (newest first).
+ */
+export function buildRoleHistoryMap(
+  records: ResumeAnalysisRecord[]
+): Partial<Record<string, ResumeAnalysisRecord[]>> {
+  const sorted = sortAnalysesDesc(records);
+  const map: Partial<Record<string, ResumeAnalysisRecord[]>> = {};
+  for (const rec of sorted) {
+    if (rec.status !== 'completed') continue;
+    const role = normalizeTargetRole(rec.target_role);
+    if (!map[role]) {
+      map[role] = [];
+    }
+    map[role]!.push(rec);
+  }
+  return map;
+}
+
+/**
+ * Retrieves all completed historical analyses for a specific user and target role.
+ */
+export async function getRoleAnalysisHistory(
+  userId: string | undefined,
+  targetRole: string
+): Promise<ResumeAnalysisRecord[]> {
+  if (!userId || !targetRole) return [];
+  const canonicalRole = normalizeTargetRole(targetRole);
+
+  if (isSupabaseConfigured() && isValidUUID(userId)) {
+    const { data, error } = await supabase
+      .from('resume_analyses')
+      .select('*, resumes(file_name, storage_path)')
+      .eq('auth_user_id', userId)
+      .eq('target_role', canonicalRole)
+      .eq('status', 'completed')
+      .order('analyzed_at', { ascending: false })
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false });
+
+    if (error) {
+      throw new Error(`Failed to load analysis history: ${error.message}`);
+    }
+
+    return sortAnalysesDesc((data || []).map(mapDBRowToAnalysisRecord));
+  }
+
+  return getLocalResumeAnalyses().filter(
+    (r) =>
+      r.auth_user_id === userId &&
+      normalizeTargetRole(r.target_role).toLowerCase() === canonicalRole.toLowerCase() &&
+      r.status === 'completed'
+  );
+}
+
+/**
  * Retrieves the latest completed resume analysis for an authenticated user and target role.
- * Returns score = 0 and statusText = "Not analyzed yet" if no completed analysis exists for the selected role.
+ * When resumeId is omitted, returns the latest completed analysis across any resume for that role.
  */
 export async function getLatestResumeAnalysis(
   userId: string | undefined,
@@ -639,69 +857,56 @@ export async function getLatestResumeAnalysis(
     return { score: 0, record: null, statusText: 'Not analyzed yet' };
   }
 
-  console.log(`[ResumeRestore] Fetching latest analysis for userId="${userId}", role="${targetRole}", resumeId="${resumeId || 'any'}"`);
+  const canonicalRole = normalizeTargetRole(targetRole);
+  console.log(`[ResumeRestore] Fetching latest analysis for userId="${userId}", role="${canonicalRole}", resumeId="${resumeId || 'any'}"`);
 
-  if (isSupabaseConfigured()) {
-    try {
-      let query = supabase
-        .from('resume_analyses')
-        .select('*')
-        .eq('auth_user_id', userId)
-        .eq('target_role', targetRole)
-        .eq('status', 'completed');
+  if (isSupabaseConfigured() && isValidUUID(userId)) {
+    let query = supabase
+      .from('resume_analyses')
+      .select('*, resumes(file_name, storage_path)')
+      .eq('auth_user_id', userId)
+      .eq('target_role', canonicalRole)
+      .eq('status', 'completed');
 
-      if (resumeId) {
-        query = query.eq('resume_id', resumeId);
-      }
-
-      const { data, error } = await query
-        .order('analyzed_at', { ascending: false })
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      if (data && !error) {
-        const record: ResumeAnalysisRecord = {
-          id: data.id,
-          resume_id: data.resume_id,
-          auth_user_id: data.auth_user_id,
-          student_id: data.student_id,
-          target_role: data.target_role,
-          score: Number(data.score) || 0,
-          skills: Array.isArray(data.skills) ? data.skills : [],
-          missing_skills: Array.isArray(data.missing_skills) ? data.missing_skills : [],
-          strengths: Array.isArray(data.strengths) ? data.strengths : [],
-          weaknesses: Array.isArray(data.weaknesses) ? data.weaknesses : [],
-          recommendations: Array.isArray(data.recommendations) ? data.recommendations : [],
-          analysis_data: data.analysis_data,
-          status: data.status || 'completed',
-          file_name: data.file_name,
-          analyzed_at: data.analyzed_at || data.created_at,
-        };
-
-        console.log(`[ResumeRestore] Found Supabase analysis for "${targetRole}": ${record.score}% (resume_id: ${record.resume_id})`);
-        return { score: record.score, record, statusText: 'Analysis Complete' };
-      }
-    } catch (err: any) {
-      console.warn('[ResumeRestore] Supabase query error:', err?.message);
+    if (resumeId && isValidUUID(resumeId)) {
+      query = query.eq('resume_id', resumeId);
     }
+
+    const { data, error } = await query
+      .order('analyzed_at', { ascending: false })
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (error) {
+      throw new Error(`Failed to load analysis for ${canonicalRole}: ${error.message}`);
+    }
+
+    if (data) {
+      const record = mapDBRowToAnalysisRecord(data);
+      console.log(`[ResumeRestore] Found Supabase analysis for "${canonicalRole}": ${record.score}% (resume_id: ${record.resume_id})`);
+      return { score: record.score, record, statusText: 'Analysis Complete' };
+    }
+
+    return { score: 0, record: null, statusText: 'Not analyzed yet' };
   }
 
   const allRecords = getLocalResumeAnalyses();
   const matched = allRecords.find((r) => {
     const userMatch = r.auth_user_id === userId;
-    const roleMatch = r.target_role.toLowerCase() === targetRole.toLowerCase();
+    const roleMatch = normalizeTargetRole(r.target_role).toLowerCase() === canonicalRole.toLowerCase();
     const resumeMatch = !resumeId || r.resume_id === resumeId;
     const statusMatch = r.status === 'completed';
     return userMatch && roleMatch && resumeMatch && statusMatch;
   });
 
   if (matched) {
-    console.log(`[ResumeRestore] Found local analysis for "${targetRole}": ${matched.score}% (resume_id: ${matched.resume_id})`);
+    console.log(`[ResumeRestore] Found local analysis for "${canonicalRole}": ${matched.score}% (resume_id: ${matched.resume_id})`);
     return { score: matched.score, record: matched, statusText: 'Analysis Complete' };
   }
 
-  console.log(`[ResumeRestore] No matching analysis found for role="${targetRole}" and resumeId="${resumeId || 'any'}"`);
+  console.log(`[ResumeRestore] No matching analysis found for role="${canonicalRole}" and resumeId="${resumeId || 'any'}"`);
   return { score: 0, record: null, statusText: 'Not analyzed yet' };
 }
 
